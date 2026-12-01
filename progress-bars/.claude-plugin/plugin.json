@@ -1,0 +1,10 @@
+{
+  "name": "progress-bars",
+  "version": "0.1.0",
+  "license": "MIT",
+  "author": {
+    "name": "tianvay"
+  },
+  "description": "Live plan progress bars above the prompt, moved by Claude through one local tool. No network, no sounds, no gating.",
+  "types": "./types/index.d.ts"
+}
