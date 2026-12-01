@@ -1,5 +1,15 @@
 import { expect, mock, test } from 'claude-code/testing'
 
+import { onClock } from '../hooks/art'
+
+test('a rebuilt image picks its animations up where the clock says, not from the start', async () => {
+  const src = '<svg><g><animateTransform attributeName="transform" type="rotate" dur="1.1s" repeatCount="indefinite"/></g><animate dur="4s" begin="2s" repeatCount="indefinite"/></svg>'
+  const at = onClock(src, 10_000) // 10 s: 10 mod 1.1 = 0.1
+  expect(at).toContain('repeatCount="indefinite" begin="-0.100s"')
+  expect(at).toContain('begin="2s" repeatCount="indefinite"/>') // an explicit begin is left alone
+  expect(onClock(src, 10_550)).toContain('begin="-0.650s"') // half a second later, half a second further on
+})
+
 const PANE = {
   plugin: 'activity-panel',
   component: 'Pane',
@@ -20,6 +30,29 @@ const entry = (name: string, kind: 'file' | 'dir') => ({ name, kind, size: 0, mt
 async function alts(ui: { findAll: (q: { type: string }) => Promise<{ props: Record<string, unknown> }[]> }): Promise<string[]> {
   return (await ui.findAll({ type: 'Svg' })).map(el => String(el.props.alt))
 }
+
+test('the reactor keeps the very same markup while nothing in it changes, and its own frame', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_762_700_000_000 })
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('fs.list', () => ({ value: [] }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+
+  await $.session.start({ cwd: 'C:/proj', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  const reactorOf = async () => {
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    const el = (await ui.findAll({ type: 'Svg' })).find(x => String(x.props.alt).startsWith('WORKING'))
+    await ui.unmount()
+    return el?.props as { source?: string; isInteractive?: boolean } | undefined
+  }
+  const first = await reactorOf()
+  await clock.advance(3_000) // the T+ clock moves on; the ring does not change
+  const later = await reactorOf()
+  expect(first?.isInteractive).toBe(true)
+  expect(later?.source).toBe(first?.source)
+})
 
 test('a turn that reads, edits and commits ends in a summary', async ($, on) => {
   mock.clock(on, { now: 1_762_700_000_000 })
@@ -225,10 +258,82 @@ test('the panel follows the session into its real folder and ignores files elsew
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   const texts = (await ui.findAll({ type: 'Text' })).map(el => String((el as { text?: string }).text))
   expect(texts.some(t => /No files touched/.test(t))).toBe(false)
-  expect(texts).toContain('· draftgott') // the files section names the real folder
+  expect(texts).toContain('// draftgott') // the files section names the real folder
   expect(texts).toContain('synergy.py')
   expect(texts).toContain('in components') // the hero says where the edited file is
   expect(texts).not.toContain('other.py')
   expect(texts.some(t => /bn81|survey\.py|tool-results|scratchpad/.test(t))).toBe(false)
   await ui.unmount()
+})
+
+test("Claude's task list becomes the plan ring and finishes with the wrap-up", async ($, on) => {
+  mock.clock(on, { now: 1_762_700_000_000 })
+  on('command.register', () => ({ value: { command: 'activity' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('fs.list', () => ({ value: [] }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('tool.call', () => ({ result: 'ok' }))
+
+  await $.session.start({ cwd: 'C:/proj', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: 'Umbau des Panels' } as never)
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.tool.call({
+    tool: 'mcp__ccd_turn__update_plan',
+    items: [
+      { content: 'Plan-Logik übernehmen', status: 'in_progress' },
+      { content: 'Ring zeichnen', status: 'pending' },
+      { content: 'Tests anpassen', status: 'pending' },
+      { content: 'Vorschau laden', status: 'pending' },
+    ],
+    scope: 'continuation',
+  } as never)
+  await $.tool.call({ tool: 'mcp__ccd_turn__update_plan', advance: true } as never)
+
+  const desk = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const deskTexts = (await desk.findAll({ type: 'Text' })).map(el => String((el as { text?: string }).text))
+  expect(deskTexts).toContain('PLAN // Umbau des Panels')
+  expect(deskTexts).toContain('◈ RING ZEICHNEN') // the active step under the title
+  const steps = (await alts(desk)).find(t => t.includes('Ring zeichnen (active)'))
+  expect(steps).toContain('1 Plan-Logik übernehmen (done)') // the drawn step rail
+  await desk.unmount()
+
+  const term = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await term.find({ type: 'Text', text: /^01\/04 · 25%$/ })).toBeTruthy()
+  await term.unmount()
+
+  await $.tool.call({ tool: 'mcp__ccd_turn__wrap_up', recap: 'done' } as never)
+  const after = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await after.find({ type: 'Text', text: /^04\/04 · 100%$/ })).toBeTruthy()
+  await after.unmount()
+
+  // The next prompt clears the finished plan.
+  await $.prompt.submit({ text: 'next' } as never)
+  const fresh = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await fresh.find({ type: 'Text', text: /^PLAN \/\// })).toBeFalsy()
+  await fresh.unmount()
+})
+
+test('the look command keeps a built look and refuses an unknown one', async ($, on) => {
+  mock.clock(on, { now: 1_762_700_000_000 })
+  const stored: Record<string, unknown> = {}
+  on('command.register', () => ({ value: { command: 'x' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('fs.list', () => ({ value: [] }))
+  on('store.get', (_, e) => ({ value: stored[String((e as { key?: string }).key)] }))
+  on('store.set', (_, e) => {
+    const { key, value } = e as { key: string; value: unknown }
+    stored[key] = value
+    return { value: undefined }
+  })
+  on('command.run', () => ({ text: '' }))
+
+  await $.session.start({ cwd: 'C:/proj', surface: 'desktop', isInteractive: true })
+  const bad = await $.command.run({ command: 'activity-style', args: 'glass' } as never)
+  expect(String((bad as { text?: string }).text)).toMatch(/No look called "glass"/)
+  const ok = await $.command.run({ command: 'activity-style', args: 'arc' } as never)
+  expect(String((ok as { text?: string }).text)).toMatch(/Arc Reactor/)
+  expect(stored.skin).toBe('arc')
 })

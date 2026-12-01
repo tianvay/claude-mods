@@ -44,6 +44,22 @@ export type Activity = {
 
 export type DirEntry = { name: string; isDir: boolean }
 
+export type StepStatus = 'pending' | 'active' | 'done' | 'failed'
+/** `key` ties a step to a TaskCreate task, so TaskUpdate can find it. */
+export type Step = { title: string; status: StepStatus; key?: string }
+
+/** Claude's task list, mirrored from update_plan, TodoWrite or TaskCreate/TaskUpdate. No steps: no plan. */
+export type Plan = {
+  title: string
+  steps: Step[]
+  isFinished: boolean
+  startedAt: number
+  finishedAt?: number
+}
+
+/** The panel's look: arc (default), visor or comb. */
+export type SkinId = 'arc' | 'visor' | 'comb'
+
 declare module 'claude-code' {
   interface PluginState {
     'activity-panel': {
@@ -56,6 +72,13 @@ declare module 'claude-code' {
       /** The person closed the panel this session: don't bring it back unasked. */
       hidden: boolean
       showAllTouched: boolean
+      plan: Shaped<Plan>
+      /** The person's last prompt, shortened: the name a new plan gets. */
+      planTitle: string
+      /** The chosen look; kept across sessions in $.store. */
+      skin: SkinId
+      /** The find field under FILES is shown. */
+      searchOpen: boolean
     }
   }
 }

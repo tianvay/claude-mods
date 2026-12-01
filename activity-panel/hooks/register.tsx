@@ -1,14 +1,19 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderNode, Timer } from 'claude-code'
 
-import type { Activity, BgTask, DirEntry, FileMark, Phase, Running } from '../types'
+import type { Activity, BgTask, DirEntry, FileMark, Phase, Plan, Running, SkinId } from '../types'
 
-import { HEX, extOf, fileChip, folderIcon, pill, shimmerText, statusIcon, sweepBar, timeoutBar } from './art'
-import type { Art, IconKind } from './art'
+import { arcReactor, extOf, fileChip, folderIcon, gauges, onClock, pill, planSteps, rule, shimmerText, sweepBar, thinBar } from './art'
+import type { Art, ReactorMode } from './art'
+import { NO_PLAN, PLAN_TOOL, WRAP_TOOL, finish, fromTaskCreate, fromTaskUpdate, fromTodos, fromUpdatePlan, shorten } from './plan'
+import type { PlanInput } from './plan'
+import { DEFAULT_SKIN, SKINS, readySkins, skinFrom } from './skins'
 
 const PANE = 'activity-panel'
 const TITLE = 'Activity'
-const TICK_MS = 500
+const STYLE_COMMAND = 'activity-style'
+// One redraw a second is all the T+ clock needs; fewer redraws, fewer rebuilt images.
+const TICK_MS = 1000
 const MAX_TREE_ROWS = 400
 const TOUCHED_PREVIEW = 5
 const SLOW_MODEL_MS = 45_000
@@ -32,10 +37,31 @@ const now = atom({ plugin: 'activity-panel', key: 'now' } as const, 0)
 const query = atom({ plugin: 'activity-panel', key: 'query' } as const, '')
 const hidden = atom({ plugin: 'activity-panel', key: 'hidden' } as const, false)
 const showAllTouched = atom({ plugin: 'activity-panel', key: 'showAllTouched' } as const, false)
+const plan = atom({ plugin: 'activity-panel', key: 'plan' } as const, NO_PLAN, { shape: 'p1' })
+const planTitle = atom({ plugin: 'activity-panel', key: 'planTitle' } as const, '')
+const skin = atom({ plugin: 'activity-panel', key: 'skin' } as const, DEFAULT_SKIN as SkinId)
+const searchOpen = atom({ plugin: 'activity-panel', key: 'searchOpen' } as const, false)
 
 // Module variables start over on every reload; session.start sets them again.
 let root = ''
 let ticker: Timer | undefined
+
+/**
+ * Each image's markup, tied to the clock once: the moment its content first showed.
+ * While the content stays the same the markup stays byte for byte the same, so an
+ * image the surface keeps keeps animating untouched; when the content changes (a new
+ * colour, a step done) the new markup starts its animations where the clock says,
+ * so the motion carries on instead of jumping back.
+ */
+const clocked = new Map<string, string>()
+function clockedOnce(source: string, wallMs: number): string {
+  const hit = clocked.get(source)
+  if (hit !== undefined) return hit
+  if (clocked.size > 200) clocked.clear()
+  const out = onClock(source, wallMs)
+  clocked.set(source, out)
+  return out
+}
 
 type $ = EngineInterface
 
@@ -79,6 +105,13 @@ function fmt(ms: number): string {
 }
 const clockTime = (at: number) => new Date(at).toTimeString().slice(0, 8)
 const short = (s: string, n = 60) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
+const pad2 = (n: number) => String(n).padStart(2, '0')
+/** T+ clock: mm:ss, or h:mm:ss past an hour. */
+function tPlus(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  const h = Math.floor(s / 3600)
+  return h > 0 ? `${h}:${pad2(Math.floor((s % 3600) / 60))}:${pad2(s % 60)}` : `${pad2(Math.floor(s / 60))}:${pad2(s % 60)}`
+}
 
 type Described = {
   label: string
@@ -195,6 +228,21 @@ async function show($: $) {
   await $.ui.open({ id: PANE, title: TITLE })
 }
 
+/** Switches the look and keeps the choice for later sessions. */
+async function chooseSkin($: $, id: SkinId) {
+  await update($, skin, () => id)
+  await safe(() => $.store.set('skin', id))
+}
+
+/** Applies one mirrored task-list change; a failure never touches the tool call. */
+async function mirror($: $, fn: (p: Plan, title: string, t: number) => Plan) {
+  await safe(async () => {
+    const title = (await read($, planTitle)) || 'Plan'
+    const t = await $.clock.now()
+    await update($, plan, p => fn(p, title, t))
+  })
+}
+
 const COMMIT_RE = /\bgit\b[^\n|;&]*\bcommit\b/
 const COMMIT_OUT_RE = /\[([^\s\]]+)(?: \(root-commit\))? ([0-9a-f]{7,40})\]/
 
@@ -205,9 +253,19 @@ export const register: Register = on => {
     const known = (await read($, dirs))[''] !== undefined
     root = norm(e.cwd)
     await safe(() => syncRoot($))
+    await safe(() => $.command.register({ name: 'activity', description: 'Open the activity panel' }))
     await safe(() =>
-      $.command.register({ name: 'activity', description: 'Open the activity panel' }),
+      $.command.register({
+        name: STYLE_COMMAND,
+        description: `Switch the activity panel's look (${readySkins().map(s => s.id).join(', ')})`,
+        argumentHint: '[look]',
+        immediate: true,
+      }),
     )
+    await safe(async () => {
+      const stored = skinFrom(await $.store.get('skin'))
+      if (stored) await update($, skin, () => stored)
+    })
     if (!known) await safe(() => listDir($, ''))
     // If a reload landed mid-turn, keep the clock running for the drawing.
     await safe(async () => {
@@ -220,10 +278,24 @@ export const register: Register = on => {
   })
 
   // A prompt the person sends is "asked": a pane opened from it is placed at any width.
+  // It also names the next plan, and a finished plan leaves.
   on('prompt.submit', async ($, e, next) => {
     await safe(() => show($))
+    await safe(async () => {
+      await update($, planTitle, () => shorten(e.text, 56))
+      if ((await read($, plan)).isFinished) await update($, plan, () => NO_PLAN)
+    })
     return next(e)
-  })
+  }).catch(($, e, next) => next(e))
+
+  // Tells Claude the panel follows its task list.
+  on('prompt.compose', async ($, e, next) => {
+    const composed = await next(e)
+    const listTool = [PLAN_TOOL, 'TodoWrite', 'TaskCreate'].find(t => e.tools.includes(t))
+    if (!listTool) return composed
+    const text = `The activity panel beside the chat shows your task list (${listTool}) as a progress ring. Keep a task list for every task with 3 or more steps and move it as each step finishes, so the person can follow along.`
+    return { sections: [...composed.sections, { id: 'activity-panel:plan', text, scope: 'session' as const }] }
+  }).catch(($, e, next) => next(e))
 
   // The desktop app may attach after the session started.
   on('session.attach', async ($, e, next) => {
@@ -232,16 +304,28 @@ export const register: Register = on => {
     return r
   })
 
-  // Closed by hand: stay closed until /activity.
+  // Closed by hand: stay closed until the command opens it.
   on('ui.close', async ($, e, next) => {
     if (e.id === PANE && e.origin.kind === 'person') await safe(() => update($, hidden, () => true))
     return next(e)
-  })
+  }).catch(($, e, next) => next(e))
 
   on('command.run', { command: 'activity' }, async $ => {
     await update($, hidden, () => false)
     await $.ui.open({ id: PANE, title: TITLE, focus: true })
     return { text: 'Activity panel opened.' }
+  })
+
+  on('command.run', { command: STYLE_COMMAND }, async ($, e) => {
+    const names = readySkins().map(s => `${s.id} (${s.name})`).join(', ')
+    if (e.args.trim() === '') {
+      const cur = SKINS[await read($, skin)]
+      return { text: `Look: ${cur.id} (${cur.name}). Available: ${names}.` }
+    }
+    const id = skinFrom(e.args)
+    if (!id) return { text: `No look called "${e.args.trim()}". Available: ${names}.` }
+    await chooseSkin($, id)
+    return { text: `Activity panel look: ${SKINS[id].name}.` }
   })
 
   on('classic.CwdChanged', async ($, e, next) => {
@@ -362,6 +446,23 @@ export const register: Register = on => {
 
     const ran = await next(e)
 
+    // Claude's own task list feeds the plan ring (main agent only).
+    if (e.agentId === undefined && ran.deny === undefined && ran.isError !== true) {
+      if (e.tool === PLAN_TOOL) await mirror($, (p, title, t) => fromUpdatePlan(p, args as PlanInput, title, t))
+      else if (e.tool === WRAP_TOOL) await mirror($, (p, _title, t) => finish(p, t))
+      else if (e.tool === 'TodoWrite') {
+        const todos = Array.isArray(args.todos) ? (args.todos as { content?: unknown; status?: unknown }[]) : []
+        await mirror($, (p, title, t) => fromTodos(p, todos, title, t))
+      } else if (e.tool === 'TaskCreate') {
+        const result = ran.result as { task?: { id?: unknown; subject?: unknown } } | undefined
+        const key = result?.task?.id
+        const subject = result?.task?.subject ?? args.subject
+        if (key !== undefined && typeof subject === 'string') await mirror($, (p, title, t) => fromTaskCreate(p, String(key), subject, title, t))
+      } else if (e.tool === 'TaskUpdate') {
+        await mirror($, (p, _title, t) => fromTaskUpdate(p, String(args.taskId), args.status, args.subject, t))
+      }
+    }
+
     await safe(async () => {
       const t = await $.clock.now()
       const failed = ran.deny !== undefined || ran.isError === true
@@ -442,13 +543,47 @@ export const register: Register = on => {
     const ex = await read($, expanded)
     const q = (await read($, query)).trim().toLowerCase()
     const allTouched = await read($, showAllTouched)
+    const pl = await read($, plan)
+    const look = SKINS[await read($, skin)] ?? SKINS[DEFAULT_SKIN]
+    const P = look.palette
+    const G = look.glyphs
     const t = Math.max(await read($, now), a.phaseSince)
     const frame = Math.floor(t / TICK_MS)
     const cols = e.props.bodyColumns
     const widthPx = Math.max(180, Math.min(620, cols * 7.4))
 
-    const art = (s: Art, alt: string) =>
-      Svg ? <Svg source={s.source} alt={alt} width={s.width} height={s.height} /> : null
+    // Markup changes only when an image's content does (see clockedOnce). The real clock, not `t`:
+    // `t` stands still between turns. A live image is drawn in its own frame, which a surface can
+    // leave running between redraws.
+    const wall = Date.now()
+    const art = (s: Art, alt: string, isLive = false) =>
+      Svg ? (
+        <Svg source={clockedOnce(s.source, wall)} alt={alt} width={s.width} height={s.height} isInteractive={isLive || undefined} />
+      ) : null
+
+    // ── text meters, for every surface ──
+    const textMeter = (fraction: number, cells: number, color: string) => {
+      const n = Math.max(0, Math.min(cells, Math.round(fraction * cells)))
+      return (
+        <Box flexDirection="row">
+          <Text color={color} mono>{'▰'.repeat(n)}</Text>
+          <Text color={P.dim} mono>{'▱'.repeat(cells - n)}</Text>
+        </Box>
+      )
+    }
+    const scanMeter = (tick: number, cells: number, color: string) => {
+      const span = 4
+      const at = tick % (cells + span)
+      const lo = Math.max(0, at - span)
+      const hi = Math.min(cells, at)
+      return (
+        <Box flexDirection="row">
+          <Text color={P.deep} mono>{'▰'.repeat(lo)}</Text>
+          <Text color={color} mono bold>{'▰'.repeat(hi - lo)}</Text>
+          <Text color={P.dim} mono>{'▱'.repeat(cells - hi)}</Text>
+        </Box>
+      )
+    }
 
     // ── what is going on ────────────────────────────────────────
     const mainRun = a.running.filter(x => x.agentId === undefined)
@@ -461,9 +596,10 @@ export const register: Register = on => {
         : runAge > 5 * 60_000
       : false
 
-    let kind: IconKind = 'idle'
-    let tone = 'inactive'
+    let mode: ReactorMode = 'idle'
+    let tone: string = P.grey
     let kicker = 'IDLE'
+    let word = 'IDLE'
     let title = 'Waiting for you'
     let meta = 'Nothing running. Send a message to get going.'
     let subtitle = ''
@@ -479,9 +615,10 @@ export const register: Register = on => {
       const opened = touched.length - edited.length
       if (a.endReason !== undefined) {
         const n = (k: number) => `${k} file${k === 1 ? '' : 's'}`
-        kind = a.endReason === 'answer' ? 'done' : a.endReason === 'aborted' ? 'stopped' : 'error'
-        tone = a.endReason === 'answer' ? 'success' : a.endReason === 'aborted' ? 'warning' : 'error'
+        mode = a.endReason === 'answer' ? 'done' : a.endReason === 'aborted' ? 'stopped' : 'fault'
+        tone = a.endReason === 'answer' ? P.ok : a.endReason === 'aborted' ? P.warn : P.bad
         kicker = a.endReason === 'answer' ? 'DONE' : a.endReason === 'aborted' ? 'STOPPED' : a.endReason.toUpperCase()
+        word = a.endReason === 'answer' ? 'DONE' : a.endReason === 'aborted' ? 'STOP' : 'ERR'
         title =
           a.turnCommitted > 0
             ? `Claude committed ${n(a.turnCommitted)}`
@@ -494,93 +631,110 @@ export const register: Register = on => {
         if (a.lastCommit) bits.unshift(`${a.lastCommit.hash} on ${a.lastCommit.branch}`)
         meta = bits.join(' · ')
         if (a.endReason === 'answer' && bg.length > 0) {
-          kind = 'waiting'
-          tone = 'suggestion'
+          mode = 'waiting'
+          tone = P.wait
           kicker = 'WAITING · BACKGROUND'
+          word = 'BG'
           title = `Waiting on ${bg.length} background task${bg.length === 1 ? '' : 's'}`
           meta = `Claude continues by itself when ${bg.length === 1 ? 'it finishes' : 'they finish'} · ${meta}`
         }
-        if (opened > 0) summaryPills.push([`${opened} opened`, HEX.purple])
-        if (edited.length > 0) summaryPills.push([`${edited.length} edited`, HEX.amber])
-        if (created.length > 0) summaryPills.push([`${created.length} new`, HEX.orange])
-        if (a.turnCommitted > 0) summaryPills.push([`${a.turnCommitted} committed`, HEX.green])
-        if (uncommitted.length > 0) summaryPills.push([`${uncommitted.length} not committed`, HEX.red])
-        else if (edited.length > 0) summaryPills.push(['working tree clean', HEX.green])
+        if (opened > 0) summaryPills.push([`${opened} opened`, P.read])
+        if (edited.length > 0) summaryPills.push([`${edited.length} edited`, P.warn])
+        if (created.length > 0) summaryPills.push([`${created.length} new`, P.accent])
+        if (a.turnCommitted > 0) summaryPills.push([`${a.turnCommitted} committed`, P.ok])
+        if (uncommitted.length > 0) summaryPills.push([`${uncommitted.length} not committed`, P.bad])
+        else if (edited.length > 0) summaryPills.push(['working tree clean', P.ok])
       }
     } else {
-      kicker = 'WORKING'
+      let sub = ''
       meta = `turn running ${fmt(t - a.turnStartedAt)}`
       if (a.phase === 'waiting') {
-        kind = 'waiting'
-        tone = 'suggestion'
+        mode = 'waiting'
+        tone = P.wait
+        sub = 'WAITING'
+        word = 'WAIT'
         title = 'Waiting on the model'
         meta = `${fmt(phaseAge)} so far · ${meta}`
         if (phaseAge > SLOW_MODEL_MS) warn = 'The API is slow to answer. This is not a hung command.'
       } else if (a.phase === 'thinking') {
-        kind = 'thinking'
-        tone = 'merged'
+        mode = 'working'
+        tone = P.think
+        sub = 'THINKING'
+        word = 'THINK'
         title = 'Thinking'
         meta = `${fmt(phaseAge)} · ${meta}`
       } else if (a.phase === 'writing') {
-        kind = 'writing'
-        tone = 'claude'
+        mode = 'working'
+        tone = P.accent
+        sub = 'WRITING'
+        word = 'WRITE'
         title = 'Writing'
         meta = `${fmt(phaseAge)} · ${meta}`
       } else {
-        kind = runHung ? 'hung' : runAge > SLOW_TOOL_MS ? 'slow' : 'tool'
-        tone = runHung ? 'error' : runAge > SLOW_TOOL_MS ? 'warning' : 'claude'
+        mode = runHung ? 'fault' : runAge > SLOW_TOOL_MS ? 'slow' : 'working'
+        tone = runHung ? P.bad : runAge > SLOW_TOOL_MS ? P.warn : P.accent
+        sub = runHung ? 'MAYBE STUCK' : runAge > SLOW_TOOL_MS ? 'SLOW' : 'TOOL'
+        word = lastRun ? lastRun.tool.slice(0, 5).toUpperCase() : 'TOOL'
         title = lastRun ? `Running ${lastRun.tool}` : 'Running a tool'
         meta = `${fmt(runAge)} · ${meta}`
         if (runHung) warn = 'No result for a long time. The command may be hung.'
       }
-      kicker = `${kicker} · ${kind === 'hung' ? 'MAYBE STUCK' : kind.toUpperCase()}`
+      kicker = `WORKING · ${sub}`
       if (a.current) subtitle = a.current.path
     }
 
-    const toneHex: Record<string, string> = {
-      success: HEX.green,
-      warning: HEX.amber,
-      error: HEX.red,
-      claude: HEX.orange,
-      merged: HEX.purple,
-      suggestion: HEX.indigo,
-      inactive: HEX.grey,
-    }
+    // ── the plan ────────────────────────────────────────────────
+    const hasPlan = pl.steps.length > 0
+    const planDone = pl.steps.filter(s => s.status === 'done').length
+    const planPct = hasPlan ? Math.round((planDone / pl.steps.length) * 100) : 0
+    const activeStep = pl.steps.find(s => s.status === 'active')
+    const failedStep = pl.steps.find(s => s.status === 'failed')
+    const ringMode: ReactorMode = hasPlan && pl.isFinished ? 'done' : hasPlan && a.phase === 'idle' && mode === 'done' ? 'idle' : mode
+    const reactor = arcReactor(P, {
+      steps: hasPlan ? pl.steps.map(s => s.status) : [],
+      mode: failedStep ? 'fault' : ringMode,
+      center: hasPlan ? `${planPct}%` : word,
+      sub: hasPlan ? `${pad2(planDone)}/${pad2(pl.steps.length)}` : a.phase === 'idle' ? (a.endReason ? 'TURN' : 'STANDBY') : 'LIVE',
+      color: tone,
+    })
+    // the active step takes the phase colour too, as the ring does
+    const live = a.phase === 'idle' ? P.live : tone
+    const stepColor = (s: Plan['steps'][number]) =>
+      s.status === 'failed' ? P.bad : s.status === 'active' ? live : s.status === 'done' ? (pl.isFinished ? P.ok : P.deep) : P.dim
+    const stepGlyph = (s: Plan['steps'][number]) => G[s.status]
 
-    // ── running commands with timeout bars ──────────────────────
+    // ── running commands ────────────────────────────────────────
     const runRows = a.running.map(r => {
       const age = t - r.startedAt
       const limit = r.timeoutMs
       const fraction = limit !== undefined ? age / limit : 0
       const hung = limit !== undefined ? fraction > 0.75 : age > 5 * 60_000
       const slow = age > SLOW_TOOL_MS
-      const color = hung ? 'error' : slow ? 'warning' : 'claude'
+      const color = hung ? P.bad : slow ? P.warn : P.live
       const note = hung ? 'no result yet: may be hung' : slow ? 'still running' : ''
       const bar = Svg
         ? limit !== undefined
-          ? art(timeoutBar(widthPx - 40, fraction), `${Math.round(fraction * 100)}% of the timeout used`)
-          : art(sweepBar(widthPx - 40, HEX.orange), 'running')
-        : (
-            <Text color={color}>
-              {textBar(limit !== undefined ? fraction : (frame % 20) / 20, 24)}
-            </Text>
-          )
+          ? art(thinBar(P, widthPx - 40, fraction, color), `${Math.round(fraction * 100)}% of the timeout used`)
+          : art(sweepBar(P, widthPx - 40, color), 'running')
+        : limit !== undefined
+          ? textMeter(fraction, 24, color)
+          : scanMeter(frame, 24, color)
       return (
         <Box flexDirection="column" marginTop={1}>
-          <Box flexDirection="row" justifyContent="space-between">
-            <Text color={color} weight="semibold">
-              {hung ? '⚠ ' : ''}
-              {r.agentId !== undefined ? 'subagent · ' : ''}
-              {r.tool}
-              {note !== '' ? `  ${note}` : ''}
+          <Box flexDirection="row" justifyContent="space-between" gap={1}>
+            <Text color={color} mono bold>
+              {hung ? `${G.failed} ` : '◉ '}
+              {r.agentId !== undefined ? 'SUBAGENT // ' : ''}
+              {r.tool.toUpperCase()}
+              {note !== '' ? `  » ${note}` : ''}
             </Text>
-            <Text color={color} tabular>
-              {fmt(age)}
-              {limit !== undefined ? ` / ${fmt(limit)}` : ''}
+            <Text color={color} mono tabular>
+              T+{tPlus(age)}
+              {limit !== undefined ? ` / ${tPlus(limit)}` : ''}
             </Text>
           </Box>
           {r.label !== '' && (
-            <Text mono dimColor size="footnote">
+            <Text mono color={P.deep} size="footnote">
               {short(r.label, Math.max(20, cols - 4))}
             </Text>
           )}
@@ -604,26 +758,24 @@ export const register: Register = on => {
       const hi = Math.max(0, Math.min(name.length, pos + span))
       return (
         <Box>
-          <Text color={color} bold>{name.slice(0, lo)}</Text>
-          <Text color="text" bold>{name.slice(lo, hi)}</Text>
-          <Text color={color} bold>{name.slice(hi)}</Text>
+          <Text color={color} mono bold>{name.slice(0, lo)}</Text>
+          <Text color={P.accentHi} mono bold>{name.slice(lo, hi)}</Text>
+          <Text color={color} mono bold>{name.slice(hi)}</Text>
         </Box>
       )
     }
 
-    type State = { label: string; hex: string; key: string; pulse?: boolean; solid?: boolean }
+    type State = { label: string; hex: string; pulse?: boolean; solid?: boolean }
     const stateOf = (path: string): State | undefined => {
       const verb = active[path]
       if (verb !== undefined)
-        return isReadVerb(verb)
-          ? { label: verb, hex: HEX.purple, key: 'merged', pulse: true }
-          : { label: verb, hex: HEX.orange, key: 'claude', pulse: true }
+        return isReadVerb(verb) ? { label: verb, hex: P.read, pulse: true } : { label: verb, hex: P.live, pulse: true }
       const m = f[path]
       if (!m) return undefined
-      if (m.isCommitted) return { label: 'committed', hex: HEX.green, key: 'success', solid: true }
-      if (m.isCreated) return { label: 'new', hex: HEX.orange, key: 'claude' }
-      if (m.edited > 0) return { label: m.edited > 1 ? `edited ×${m.edited}` : 'edited', hex: HEX.amber, key: 'warning' }
-      return { label: 'opened', hex: HEX.purple, key: 'merged' }
+      if (m.isCommitted) return { label: 'committed', hex: P.ok, solid: true }
+      if (m.isCreated) return { label: 'new', hex: P.accent }
+      if (m.edited > 0) return { label: m.edited > 1 ? `edited ×${m.edited}` : 'edited', hex: P.warn }
+      return { label: 'opened', hex: P.read }
     }
 
     const fileRow = (path: string, label: string, depth: number, hint?: string) => {
@@ -632,13 +784,10 @@ export const register: Register = on => {
       const name =
         verb !== undefined
           ? Svg
-            ? art(
-                shimmerText(label, isReadVerb(verb) ? HEX.purple : HEX.orange, isReadVerb(verb) ? HEX.purpleHi : HEX.orangeHi),
-                label,
-              )
-            : textShimmer(label, st?.key ?? 'claude')
+            ? art(shimmerText(label, isReadVerb(verb) ? P.read : P.live, isReadVerb(verb) ? P.readHi : P.accentHi), label)
+            : textShimmer(label, st?.hex ?? P.live)
           : (
-              <Text color={st?.key} weight={st ? 'semibold' : 'regular'} dimColor={!st}>
+              <Text color={st?.hex} mono weight={st ? 'semibold' : 'regular'} dimColor={!st}>
                 {label}
               </Text>
             )
@@ -646,10 +795,16 @@ export const register: Register = on => {
       return (
         <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
           <Box flexDirection="row" alignItems="center" gap={1} flexShrink={1} paddingLeft={depth * 2}>
-            {Svg ? art(fileChip(label), ext === '' ? 'file' : ext) : <Text dimColor>{(ext || '·').slice(0, 4).padEnd(4)}</Text>}
+            {Svg ? (
+              art(fileChip(label), ext === '' ? 'file' : ext)
+            ) : (
+              <Text color={st?.hex ?? P.grey} mono>
+                {st?.pulse ? G.active : st ? G.done : G.pending}
+              </Text>
+            )}
             {name}
             {hint !== undefined && hint !== '' && (
-              <Text dimColor size="caption">
+              <Text color={P.deep} mono size="caption">
                 {midShort(hint, Math.max(12, cols - 26 - label.length))}
               </Text>
             )}
@@ -658,7 +813,7 @@ export const register: Register = on => {
             (Svg ? (
               art(pill(st.label, st.hex, { pulse: st.pulse, solid: st.solid }), st.label)
             ) : (
-              <Text color={st.key} bold={st.pulse === true || st.solid === true}>
+              <Text color={st.hex} mono bold={st.pulse === true || st.solid === true}>
                 {st.pulse || st.solid ? ` ${st.label} ` : st.label}
               </Text>
             ))}
@@ -677,26 +832,18 @@ export const register: Register = on => {
       else counts.opened++
     }
 
-    const tile = (value: string, label: string, color: string, isZero = false) => (
-      <Box flexDirection="column" flexGrow={1} borderStyle="round" borderColor="subtle" paddingX={1}>
-        <Text size="heading" weight="bold" color={isZero ? undefined : color} dimColor={isZero} tabular>
-          {value}
-        </Text>
-        <Text size="caption" dimColor>
-          {label}
-        </Text>
-      </Box>
-    )
-
     const section = (label: string, right?: string, actions?: RenderNode) => (
       <Box flexDirection="row" justifyContent="space-between" alignItems="center" marginTop={1}>
         <Box flexDirection="row" gap={1} alignItems="center">
-          <Text size="caption" weight="bold" dimColor>
+          <Text size="caption" mono bold color={P.accent}>
+            ◢
+          </Text>
+          <Text size="caption" mono bold>
             {label}
           </Text>
           {right !== undefined && right !== '' && (
-            <Text size="caption" dimColor tabular>
-              · {right}
+            <Text size="caption" mono color={P.deep} tabular>
+              // {right}
             </Text>
           )}
         </Box>
@@ -740,7 +887,7 @@ export const register: Register = on => {
           // Only folders that hold something Claude touched.
           if (u.changed + u.opened === 0 && !u.isActive) continue
           const isOpen = ex[path] === true
-          const folderColor = u.isActive ? HEX.orange : u.changed > 0 ? (u.allCommitted ? HEX.green : HEX.amber) : u.opened > 0 ? HEX.purple : '#6CA8F0'
+          const folderColor = u.isActive ? P.live : u.changed > 0 ? (u.allCommitted ? P.ok : P.warn) : u.opened > 0 ? P.read : P.deep
           treeRows.push(
             <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
               <Box flexDirection="row" alignItems="center" gap={1} paddingLeft={depth * 2}>
@@ -752,12 +899,12 @@ export const register: Register = on => {
               </Box>
               {u.changed > 0
                 ? Svg
-                  ? art(pill(`${u.changed} changed`, u.allCommitted ? HEX.green : HEX.amber), `${u.changed} changed`)
-                  : <Text color={u.allCommitted ? 'success' : 'warning'}>{u.changed} changed</Text>
+                  ? art(pill(`${u.changed} changed`, u.allCommitted ? P.ok : P.warn), `${u.changed} changed`)
+                  : <Text color={u.allCommitted ? P.ok : P.warn} mono>{u.changed} changed</Text>
                 : u.opened > 0
                   ? Svg
-                    ? art(pill(`${u.opened} opened`, HEX.purple), `${u.opened} opened`)
-                    : <Text color="merged">{u.opened} opened</Text>
+                    ? art(pill(`${u.opened} opened`, P.read), `${u.opened} opened`)
+                    : <Text color={P.read} mono>{u.opened} opened</Text>
                   : null}
             </Box>,
           )
@@ -782,83 +929,220 @@ export const register: Register = on => {
     const collapse = () => update($, expanded, () => ({ '': true }))
 
     const logRows = [...a.log].reverse().slice(0, 12)
+    const turnMs = a.turnStartedAt > 0 ? (a.phase === 'idle' ? (a.turnEndedAt ?? t) : t) - a.turnStartedAt : 0
+    const meterCells = Math.max(16, Math.min(48, cols - 4))
+
+    // ── the look switcher: only when more than one look is built ──
+    const looks = readySkins()
+    const switcher =
+      looks.length > 1 ? (
+        <Box flexDirection="row" gap={1} justifyContent="flex-end">
+          {looks.map(s => (
+            <Button key={'skin:' + s.id} dimColor={s.id !== look.id} onPress={() => chooseSkin($, s.id)}>
+              {s.id === look.id ? `◉ ${s.label}` : s.label}
+            </Button>
+          ))}
+        </Box>
+      ) : null
+
+    // ── plan steps as a list under the ring ──
+    const planList = hasPlan ? (
+      <Box flexDirection="column" marginTop={1}>
+        <Box flexDirection="row" justifyContent="space-between" gap={1}>
+          <Text size="caption" mono color={P.deep} wrap="truncate-end">
+            PLAN // {pl.title}
+          </Text>
+          {!Svg && (
+            <Text size="caption" mono color={pl.isFinished ? P.ok : P.accent} tabular>
+              {pad2(planDone)}/{pad2(pl.steps.length)} · {planPct}%
+            </Text>
+          )}
+        </Box>
+        {!Svg && textMeter(planDone / pl.steps.length, meterCells, pl.isFinished ? P.ok : P.accent)}
+        {Svg
+          ? art(
+              planSteps(P, pl.steps, widthPx - 30, pl.isFinished, live),
+              pl.steps.map((s, i) => `${i + 1} ${s.title} (${s.status})`).join(' · '),
+            )
+          : pl.steps.map((s, i) => (
+              <Box key={`step-${i}`} flexDirection="row" gap={1}>
+                <Text color={stepColor(s)} mono>
+                  {stepGlyph(s)}
+                </Text>
+                <Text
+                  mono
+                  color={s.status === 'pending' ? P.deep : stepColor(s)}
+                  bold={s.status === 'active'}
+                  dimColor={s.status === 'pending'}
+                  wrap="truncate-end"
+                >
+                  {s.status === 'active' ? s.title.toUpperCase() : s.title}
+                </Text>
+              </Box>
+            ))}
+      </Box>
+    ) : null
+
+    // ── the command strip at the foot of the hero: what runs now, or a quiet line ──
+    const turnFiles = a.turnTouched.length
+    const idleStrip =
+      a.running.length === 0 ? (
+        <Box flexDirection="column" marginTop={Svg ? 0 : 1}>
+          <Box flexDirection="row" justifyContent="space-between" gap={1}>
+            <Text mono color={P.deep}>
+              ◉ NO COMMAND RUNNING
+            </Text>
+            <Text mono color={P.deep} tabular>
+              {pad2(turnFiles)} FILES · {pad2(a.turnCommitted)} COMMITS
+            </Text>
+          </Box>
+          {Svg
+            ? art(thinBar(P, widthPx - 40, a.phase === 'idle' && a.endReason !== undefined ? 1 : 0, tone), 'no command running')
+            : textMeter(a.phase === 'idle' && a.endReason !== undefined ? 1 : 0, meterCells, tone)}
+        </Box>
+      ) : null
+
+    // ── the hero: A · arc reactor; `foot` is the read-outs and the log, inside the same frame ──
+    const heroOf = (foot: RenderNode) => (
+      <Box flexDirection="column" borderStyle="round" borderColor={tone} paddingX={1} paddingY={Svg ? 1 : 0}>
+        <Box flexDirection="row" justifyContent="space-between" gap={2}>
+          <Box flexDirection="row" gap={1} flexShrink={1}>
+            <Text color={tone} mono bold>
+              {G.frame}
+            </Text>
+            <Text color={tone} mono bold>
+              {kicker}
+            </Text>
+          </Box>
+          {turnMs > 0 && (
+            <Text color={P.deep} mono tabular>
+              T+{tPlus(turnMs)}
+            </Text>
+          )}
+        </Box>
+        <Box flexDirection="row" alignItems="center" gap={2} marginTop={Svg ? 1 : 0}>
+          {Svg && art(reactor, kicker, true)}
+          <Box flexDirection="column" flexShrink={1}>
+            <Text size="title" weight="bold">
+              {title}
+            </Text>
+            <Text size="footnote" mono color={P.deep} tabular>
+              {meta}
+            </Text>
+            {hasPlan && activeStep && (
+              <Text size="footnote" mono bold color={live}>
+                {G.active} {activeStep.title.toUpperCase()}
+              </Text>
+            )}
+          </Box>
+        </Box>
+        {!Svg && !hasPlan && a.phase !== 'idle' && scanMeter(frame, meterCells, tone)}
+        {planList}
+        {subtitle !== '' && a.current && (
+          <Box flexDirection="row" alignItems="center" gap={1} marginTop={1}>
+            <Text size="footnote" mono bold color={tone}>
+              ◉ {a.current.verb.toUpperCase()}
+            </Text>
+            <Text size="footnote" mono weight="semibold">
+              {short(baseOf(subtitle), Math.max(12, cols - 24))}
+            </Text>
+            {parentOf(subtitle) !== '' && (
+              <Text size="footnote" mono color={P.deep}>
+                in {midShort(parentOf(subtitle), Math.max(10, cols - 30 - baseOf(subtitle).length))}
+              </Text>
+            )}
+          </Box>
+        )}
+        {warn !== '' && (
+          <Box marginTop={1}>
+            <Text color={mode === 'fault' ? P.bad : P.warn} mono weight="semibold">
+              » {warn}
+            </Text>
+          </Box>
+        )}
+        {summaryPills.length > 0 && (
+          <Box flexDirection="row" flexWrap="wrap" gap={1} marginTop={1}>
+            {summaryPills.map(([label, hex]) => (Svg ? art(pill(label, hex), label) : <Text color={hex} mono>{G.done} {label}</Text>))}
+          </Box>
+        )}
+        {Svg && <Box marginTop={1}>{art(rule(P, widthPx - 30, tone), '')}</Box>}
+        {runRows}
+        {idleStrip}
+        {a.phase === 'idle' && bg.length > 0 && (
+          <Box flexDirection="column" marginTop={1}>
+            {bg.map(b => (
+              <Box flexDirection="column">
+                <Text color={P.accent} mono bold>
+                  {G.active} {b.type.toUpperCase()} // still running
+                </Text>
+                <Text mono color={P.deep} size="footnote">
+                  {short(b.label, Math.max(20, cols - 4))}
+                </Text>
+              </Box>
+            ))}
+          </Box>
+        )}
+        {foot}
+      </Box>
+    )
+
+    // ── read-outs ──
+    const readouts = Svg ? (
+      art(
+        gauges(
+          P,
+          [
+            { value: pad2(counts.opened), label: 'opened', color: P.read, isZero: counts.opened === 0 },
+            { value: pad2(counts.edited), label: 'edited', color: P.warn, isZero: counts.edited === 0 },
+            { value: pad2(counts.committed), label: 'committed', color: P.ok, isZero: counts.committed === 0 },
+          ],
+          widthPx - 30,
+        ),
+        `${counts.opened} opened, ${counts.edited} edited, ${counts.committed} committed`,
+      )
+    ) : (
+      <Box flexDirection="row" gap={2}>
+        <Text mono color={counts.opened ? P.read : P.deep}>{pad2(counts.opened)} OPENED</Text>
+        <Text mono color={counts.edited ? P.warn : P.deep}>{pad2(counts.edited)} EDITED</Text>
+        <Text mono color={counts.committed ? P.ok : P.deep}>{pad2(counts.committed)} COMMITTED</Text>
+      </Box>
+    )
+
+    const isSearching = (await read($, searchOpen)) || q !== ''
+    const emptyNote = (text: string) => (
+      <Box borderStyle="round" borderColor={P.dim} paddingX={1}>
+        <Text mono color={P.deep}>
+          {G.pending} {text}
+        </Text>
+      </Box>
+    )
+
+    // the newest lines, compact, under the read-outs as in the design: time dim, the rest muted
+    const logBlock =
+      logRows.length === 0 ? null : (
+        <Box flexDirection="column">
+          {logRows.slice(0, 4).map(l => (
+            <Box flexDirection="row" gap={1}>
+              <Text size="footnote" mono color={P.deep} tabular>
+                {clockTime(l.at).slice(0, 5)}
+              </Text>
+              <Text size="footnote" mono color={l.kind === 'err' ? P.bad : P.muted} wrap="truncate-end">
+                {short(l.text, Math.max(16, cols - 10))}
+              </Text>
+            </Box>
+          ))}
+        </Box>
+      )
 
     return (
       <Box flexDirection="column" gap={1}>
-        {/* hero card */}
-        <Box flexDirection="column" borderStyle="round" borderColor={tone} paddingX={1} paddingY={Svg ? 1 : 0}>
-          <Box flexDirection="row" alignItems="center" gap={2}>
-            {Svg ? art(statusIcon(kind), kicker) : <Text color={tone} bold>●</Text>}
-            <Box flexDirection="column" flexShrink={1}>
-              <Text size="caption" weight="bold" color={tone}>
-                {kicker}
-              </Text>
-              <Text size="title" weight="bold">
-                {title}
-              </Text>
-              <Text size="footnote" dimColor tabular>
-                {meta}
-              </Text>
-            </Box>
-          </Box>
-          {subtitle !== '' && a.current && (
-            <Box flexDirection="row" alignItems="center" gap={1} marginTop={1}>
-              <Text size="footnote" color={tone}>
-                {a.current.verb}
-              </Text>
-              <Text size="footnote" mono weight="semibold">
-                {short(baseOf(subtitle), Math.max(12, cols - 24))}
-              </Text>
-              {parentOf(subtitle) !== '' && (
-                <Text size="footnote" dimColor>
-                  in {midShort(parentOf(subtitle), Math.max(10, cols - 30 - baseOf(subtitle).length))}
-                </Text>
-              )}
-            </Box>
-          )}
-          {warn !== '' && (
-            <Box marginTop={1}>
-              <Text color={kind === 'hung' ? 'error' : 'warning'} weight="semibold">
-                {warn}
-              </Text>
-            </Box>
-          )}
-          {summaryPills.length > 0 && (
-            <Box flexDirection="row" flexWrap="wrap" gap={1} marginTop={1}>
-              {summaryPills.map(([label, hex]) =>
-                Svg ? art(pill(label, hex), label) : <Text color={Object.keys(toneHex).find(k => toneHex[k] === hex) ?? 'text'}>[{label}]</Text>,
-              )}
-            </Box>
-          )}
-          {runRows}
-          {a.phase === 'idle' && bg.length > 0 && (
-            <Box flexDirection="column" marginTop={1}>
-              {bg.map(b => (
-                <Box flexDirection="column">
-                  <Text color="suggestion" weight="semibold">
-                    ◌ {b.type} · still running
-                  </Text>
-                  <Text mono dimColor size="footnote">
-                    {short(b.label, Math.max(20, cols - 4))}
-                  </Text>
-                </Box>
-              ))}
-            </Box>
-          )}
-        </Box>
-
-        {/* stat tiles */}
-        <Box flexDirection="row" gap={1}>
-          {tile(String(counts.opened), 'opened', 'merged', counts.opened === 0)}
-          {tile(String(counts.edited), 'edited', 'warning', counts.edited === 0)}
-          {tile(String(counts.committed), 'committed', 'success', counts.committed === 0)}
-          {tile(
-            a.turnStartedAt > 0 ? fmt((a.phase === 'idle' ? (a.turnEndedAt ?? t) : t) - a.turnStartedAt) : '–',
-            a.phase === 'idle' ? 'last turn' : 'this turn',
-            tone,
-            a.turnStartedAt === 0,
-          )}
-        </Box>
+        {switcher}
+        {heroOf(
+          <Box flexDirection="column" gap={1} marginTop={1}>
+            {readouts}
+            {logBlock}
+          </Box>,
+        )}
 
         {/* all files */}
         <Box flexDirection="column" gap={Svg ? 1 : 0}>
@@ -866,15 +1150,20 @@ export const register: Register = on => {
             'FILES',
             midShort(baseOf(root) || root, 28),
             <Box flexDirection="row" gap={1}>
-              <Button key="refresh" dimColor onPress={refresh}>
-                Refresh
+              {Input && (
+                <Button key="find-toggle" plain dimColor={!isSearching} onPress={() => update($, searchOpen, v => !v)}>
+                  ⌕
+                </Button>
+              )}
+              <Button key="refresh" plain dimColor onPress={refresh}>
+                ↻
               </Button>
-              <Button key="collapse" dimColor onPress={collapse}>
-                Collapse
+              <Button key="collapse" plain dimColor onPress={collapse}>
+                ⊟
               </Button>
             </Box>,
           )}
-          {Input && (
+          {Input && isSearching && (
             <Input key="find" placeholder="Find a touched file" onInput={v => update($, query, () => v)} onSubmit={v => update($, query, () => v)} />
           )}
           {q !== '' ? (
@@ -891,10 +1180,8 @@ export const register: Register = on => {
             </Box>
           ) : (
             <Box flexDirection="column" gap={Svg ? 1 : 0}>
-              {ds[''] === undefined && <Text dimColor>Listing the project…</Text>}
-              {ds[''] !== undefined && treeRows.length === 0 && (
-                <Text dimColor>No files touched in {baseOf(root) || root} yet.</Text>
-              )}
+              {ds[''] === undefined && emptyNote('LISTING THE PROJECT…')}
+              {ds[''] !== undefined && treeRows.length === 0 && emptyNote(`No files touched in ${baseOf(root) || root} yet.`)}
               {treeRows}
               {treeRows.length >= MAX_TREE_ROWS && (
                 <Text dimColor size="footnote">
@@ -920,38 +1207,7 @@ export const register: Register = on => {
           </Box>
         )}
 
-        {/* timeline */}
-        <Box flexDirection="column">
-          {section('RECENT ACTIVITY')}
-          {logRows.length === 0 && <Text dimColor>Nothing yet.</Text>}
-          {logRows.map(l => {
-            const sp = l.text.indexOf(' ')
-            const head = sp > 0 ? l.text.slice(0, sp) : l.text
-            const rest = sp > 0 ? l.text.slice(sp + 1) : ''
-            return (
-              <Box flexDirection="row" gap={1}>
-                <Text color={l.kind === 'err' ? 'error' : l.kind === 'ok' ? 'success' : 'inactive'}>
-                  {l.kind === 'err' ? '✗' : l.kind === 'ok' ? '●' : '○'}
-                </Text>
-                <Text size="footnote" dimColor tabular>
-                  {clockTime(l.at).slice(0, 5)}
-                </Text>
-                <Text size="footnote" weight="semibold" color={l.kind === 'err' ? 'error' : undefined} dimColor={l.kind === 'info'}>
-                  {head}
-                </Text>
-                <Text size="footnote" dimColor>
-                  {short(rest, Math.max(12, cols - 16 - head.length))}
-                </Text>
-              </Box>
-            )
-          })}
-        </Box>
       </Box>
     )
   })
-}
-
-function textBar(fraction: number, cells: number): string {
-  const n = Math.max(0, Math.min(cells, Math.round(fraction * cells)))
-  return '▰'.repeat(n) + '▱'.repeat(cells - n)
 }
