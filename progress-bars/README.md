@@ -1,13 +1,23 @@
 # progress-bars
 
-Live plan progress bars above the Claude Code prompt. For multi-step work Claude creates a bar with the plan's steps, then moves it as each step finishes: a filled meter, `done/total`, and the active step's title. A failed step turns the bar red; a finished bar turns green and leaves when you send your next message.
+A HUD-style progress bar above the Claude Code prompt, always on while the mod is loaded. Don't want it? Switch the mod off.
 
-It is a small, local-only take on the idea behind `plan-progress`: no network requests, no update checker, no processes, no file access, no sounds, and it never blocks a tool call.
+The bar follows Claude's own task list by itself: the desktop app's plan, `TodoWrite`, or `TaskCreate`/`TaskUpdate`. Each time Claude adds or finishes a step, the bar moves. No need for Claude to remember anything.
+
+What it shows:
+
+- your request as the title, a status (`ACTIVE`, `STANDBY`, `COMPLETE`, `FAULT`), a `T+` clock, `done/total` and percent
+- a segmented meter with a scanner sweeping over the step in progress while Claude works
+- every step: `◆` done, `◈` IN PROGRESS, `◇` open, `✖` failed
+
+A failed step turns the bar red; a finished bar turns green and leaves when you send your next message. When you collapse the band, each bar shrinks to one line.
 
 - `✕` on a bar closes it.
 - `/progress-clear` removes all bars.
 
-Claude drives the bars through one tool, `mcp__progress-bars__progress`:
+No network requests, no processes, no file access, no sounds, and it never blocks a tool call.
+
+Without a task-list tool, Claude drives the bar through one tool, `mcp__progress-bars__progress`:
 
 - create: `{id, title, steps:["…", …]}`
 - move: `{id, next:true}`, `{id, done:["A"], active:"B"}`, `{id, failed:"B", note}`, `{id, finish:true}`

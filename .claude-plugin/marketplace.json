@@ -38,8 +38,8 @@
     {
       "name": "progress-bars",
       "source": "./progress-bars",
-      "description": "Live plan progress bars above the prompt, moved by Claude through one local tool. No network, no sounds, no gating.",
-      "version": "0.1.1"
+      "description": "A HUD-style progress bar above the prompt that follows Claude's task list by itself, always on while the mod is loaded. No network, no sounds, no gating.",
+      "version": "0.1.2"
     }
   ]
 }

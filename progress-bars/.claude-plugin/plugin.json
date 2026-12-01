@@ -1,10 +1,10 @@
 {
   "name": "progress-bars",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "license": "MIT",
   "author": {
     "name": "tianvay"
   },
-  "description": "Live plan progress bars above the prompt, moved by Claude through one local tool. No network, no sounds, no gating.",
+  "description": "A HUD-style progress bar above the prompt that follows Claude's task list by itself, always on while the mod is loaded. No network, no sounds, no gating.",
   "types": "./types/index.d.ts"
 }
