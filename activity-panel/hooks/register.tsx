@@ -1,17 +1,29 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderNode, Timer } from 'claude-code'
 
-import type { Activity, BgTask, DirEntry, FileMark, Phase, Plan, Running, SkinId } from '../types'
+import type { Activity, BgTask, DirEntry, FileMark, Phase, Plan, Running } from '../types'
 
-import { arcReactor, extOf, fileChip, folderIcon, gauges, onClock, pill, planSteps, rule, shimmerText, sweepBar, thinBar } from './art'
+import {
+  arcReactor,
+  extOf,
+  fileChip,
+  folderIcon,
+  gauges,
+  onClock,
+  pill,
+  planSteps,
+  rule,
+  shimmerText,
+  sweepBar,
+  thinBar,
+} from './art'
 import type { Art, ReactorMode } from './art'
 import { NO_PLAN, PLAN_TOOL, WRAP_TOOL, finish, fromTaskCreate, fromTaskUpdate, fromTodos, fromUpdatePlan, shorten } from './plan'
 import type { PlanInput } from './plan'
-import { DEFAULT_SKIN, SKINS, readySkins, skinFrom } from './skins'
+import { ARC } from './skins'
 
 const PANE = 'activity-panel'
 const TITLE = 'Activity'
-const STYLE_COMMAND = 'activity-style'
 // One redraw a second is all the T+ clock needs; fewer redraws, fewer rebuilt images.
 const TICK_MS = 1000
 const MAX_TREE_ROWS = 400
@@ -39,7 +51,6 @@ const hidden = atom({ plugin: 'activity-panel', key: 'hidden' } as const, false)
 const showAllTouched = atom({ plugin: 'activity-panel', key: 'showAllTouched' } as const, false)
 const plan = atom({ plugin: 'activity-panel', key: 'plan' } as const, NO_PLAN, { shape: 'p1' })
 const planTitle = atom({ plugin: 'activity-panel', key: 'planTitle' } as const, '')
-const skin = atom({ plugin: 'activity-panel', key: 'skin' } as const, DEFAULT_SKIN as SkinId)
 const searchOpen = atom({ plugin: 'activity-panel', key: 'searchOpen' } as const, false)
 
 // Module variables start over on every reload; session.start sets them again.
@@ -228,12 +239,6 @@ async function show($: $) {
   await $.ui.open({ id: PANE, title: TITLE })
 }
 
-/** Switches the look and keeps the choice for later sessions. */
-async function chooseSkin($: $, id: SkinId) {
-  await update($, skin, () => id)
-  await safe(() => $.store.set('skin', id))
-}
-
 /** Applies one mirrored task-list change; a failure never touches the tool call. */
 async function mirror($: $, fn: (p: Plan, title: string, t: number) => Plan) {
   await safe(async () => {
@@ -254,18 +259,6 @@ export const register: Register = on => {
     root = norm(e.cwd)
     await safe(() => syncRoot($))
     await safe(() => $.command.register({ name: 'activity', description: 'Open the activity panel' }))
-    await safe(() =>
-      $.command.register({
-        name: STYLE_COMMAND,
-        description: `Switch the activity panel's look (${readySkins().map(s => s.id).join(', ')})`,
-        argumentHint: '[look]',
-        immediate: true,
-      }),
-    )
-    await safe(async () => {
-      const stored = skinFrom(await $.store.get('skin'))
-      if (stored) await update($, skin, () => stored)
-    })
     if (!known) await safe(() => listDir($, ''))
     // If a reload landed mid-turn, keep the clock running for the drawing.
     await safe(async () => {
@@ -314,18 +307,6 @@ export const register: Register = on => {
     await update($, hidden, () => false)
     await $.ui.open({ id: PANE, title: TITLE, focus: true })
     return { text: 'Activity panel opened.' }
-  })
-
-  on('command.run', { command: STYLE_COMMAND }, async ($, e) => {
-    const names = readySkins().map(s => `${s.id} (${s.name})`).join(', ')
-    if (e.args.trim() === '') {
-      const cur = SKINS[await read($, skin)]
-      return { text: `Look: ${cur.id} (${cur.name}). Available: ${names}.` }
-    }
-    const id = skinFrom(e.args)
-    if (!id) return { text: `No look called "${e.args.trim()}". Available: ${names}.` }
-    await chooseSkin($, id)
-    return { text: `Activity panel look: ${SKINS[id].name}.` }
   })
 
   on('classic.CwdChanged', async ($, e, next) => {
@@ -446,7 +427,8 @@ export const register: Register = on => {
 
     const ran = await next(e)
 
-    // Claude's own task list feeds the plan ring (main agent only).
+    // Claude's own task list feeds the plan ring (main agent only). The time so far goes
+    // to the step that was active before the list moves on.
     if (e.agentId === undefined && ran.deny === undefined && ran.isError !== true) {
       if (e.tool === PLAN_TOOL) await mirror($, (p, title, t) => fromUpdatePlan(p, args as PlanInput, title, t))
       else if (e.tool === WRAP_TOOL) await mirror($, (p, _title, t) => finish(p, t))
@@ -544,7 +526,7 @@ export const register: Register = on => {
     const q = (await read($, query)).trim().toLowerCase()
     const allTouched = await read($, showAllTouched)
     const pl = await read($, plan)
-    const look = SKINS[await read($, skin)] ?? SKINS[DEFAULT_SKIN]
+    const look = ARC
     const P = look.palette
     const G = look.glyphs
     const t = Math.max(await read($, now), a.phaseSince)
@@ -558,7 +540,13 @@ export const register: Register = on => {
     const wall = Date.now()
     const art = (s: Art, alt: string, isLive = false) =>
       Svg ? (
-        <Svg source={clockedOnce(s.source, wall)} alt={alt} width={s.width} height={s.height} isInteractive={isLive || undefined} />
+        <Svg
+          source={clockedOnce(s.source, wall)}
+          alt={alt}
+          width={s.width}
+          height={s.height}
+          isInteractive={isLive || s.source.includes('repeatCount="indefinite"') || undefined}
+        />
       ) : null
 
     // ── text meters, for every surface ──
@@ -932,19 +920,6 @@ export const register: Register = on => {
     const turnMs = a.turnStartedAt > 0 ? (a.phase === 'idle' ? (a.turnEndedAt ?? t) : t) - a.turnStartedAt : 0
     const meterCells = Math.max(16, Math.min(48, cols - 4))
 
-    // ── the look switcher: only when more than one look is built ──
-    const looks = readySkins()
-    const switcher =
-      looks.length > 1 ? (
-        <Box flexDirection="row" gap={1} justifyContent="flex-end">
-          {looks.map(s => (
-            <Button key={'skin:' + s.id} dimColor={s.id !== look.id} onPress={() => chooseSkin($, s.id)}>
-              {s.id === look.id ? `◉ ${s.label}` : s.label}
-            </Button>
-          ))}
-        </Box>
-      ) : null
-
     // ── plan steps as a list under the ring ──
     const planList = hasPlan ? (
       <Box flexDirection="column" marginTop={1}>
@@ -1134,15 +1109,16 @@ export const register: Register = on => {
         </Box>
       )
 
+    const heroArc = heroOf(
+      <Box flexDirection="column" gap={1} marginTop={1}>
+        {readouts}
+        {logBlock}
+      </Box>,
+    )
+
     return (
       <Box flexDirection="column" gap={1}>
-        {switcher}
-        {heroOf(
-          <Box flexDirection="column" gap={1} marginTop={1}>
-            {readouts}
-            {logBlock}
-          </Box>,
-        )}
+        {heroArc}
 
         {/* all files */}
         <Box flexDirection="column" gap={Svg ? 1 : 0}>

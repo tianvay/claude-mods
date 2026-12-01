@@ -315,25 +315,42 @@ test("Claude's task list becomes the plan ring and finishes with the wrap-up", a
   await fresh.unmount()
 })
 
-test('the look command keeps a built look and refuses an unknown one', async ($, on) => {
-  mock.clock(on, { now: 1_762_700_000_000 })
-  const stored: Record<string, unknown> = {}
+test('the plan draws on every surface while a command runs', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_762_700_000_000 })
   on('command.register', () => ({ value: { command: 'x' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('fs.exists', () => ({ value: true }))
   on('fs.list', () => ({ value: [] }))
-  on('store.get', (_, e) => ({ value: stored[String((e as { key?: string }).key)] }))
-  on('store.set', (_, e) => {
-    const { key, value } = e as { key: string; value: unknown }
-    stored[key] = value
-    return { value: undefined }
-  })
-  on('command.run', () => ({ text: '' }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('tool.call', (_, e) => (e.tool === 'Bash' ? new Promise(() => {}) : { result: 'ok' }))
 
   await $.session.start({ cwd: 'C:/proj', surface: 'desktop', isInteractive: true })
-  const bad = await $.command.run({ command: 'activity-style', args: 'glass' } as never)
-  expect(String((bad as { text?: string }).text)).toMatch(/No look called "glass"/)
-  const ok = await $.command.run({ command: 'activity-style', args: 'arc' } as never)
-  expect(String((ok as { text?: string }).text)).toMatch(/Arc Reactor/)
-  expect(stored.skin).toBe('arc')
+  await $.prompt.submit({ text: 'Arc bauen' } as never)
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.tool.call({
+    tool: 'mcp__ccd_turn__update_plan',
+    items: [
+      { content: 'Ring zeichnen', status: 'completed' },
+      { content: 'Farben setzen', status: 'in_progress' },
+      { content: 'Testen', status: 'pending' },
+    ],
+  } as never)
+  await $.tool.call({ tool: 'Read', file_path: 'C:/proj/a.ts' })
+  void $.tool.call({ tool: 'Bash', command: 'npm test', timeout: 60_000 })
+  await clock.settle() // the command is on the board before the panel draws
+
+  for (const surface of ['desktop', 'vscode', 'mobile', 'terminal'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const texts = (await ui.findAll({ type: 'Text' })).map(el => String((el as { text?: string }).text))
+    expect(texts).toContain('WORKING · TOOL') // the hook drew (a skipped hook draws nothing)
+    if (surface !== 'terminal') {
+      const steps = (await alts(ui)).find(t => t.includes('Farben setzen (active)'))
+      expect(steps).toContain('1 Ring zeichnen (done)')
+    } else {
+      expect(texts).toContain('01/03 · 33%')
+    }
+    await ui.unmount()
+  }
 })

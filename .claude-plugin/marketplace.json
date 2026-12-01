@@ -3,13 +3,13 @@
   "owner": {
     "name": "tianvay"
   },
-  "description": "Mods for Claude Code: activity-panel, braindump, folder-check, hut-parade, mod-switch, progress-bars.",
+  "description": "Mods for Claude Code: activity-panel, braindump, folder-check, hut-parade, mod-switch.",
   "plugins": [
     {
       "name": "activity-panel",
       "source": "./activity-panel",
       "description": "A HUD side panel showing what Claude is doing right now (thinking, waiting on the model, or stuck on a command), its task list as an arc-reactor progress ring, and which files it opened, edited and committed. Catppuccin Mocha colours.",
-      "version": "0.1.9"
+      "version": "0.1.10"
     },
     {
       "name": "braindump",
@@ -34,12 +34,6 @@
       "source": "./mod-switch",
       "description": "A side panel listing your mods, with an on/off switch for each.",
       "version": "0.1.6"
-    },
-    {
-      "name": "progress-bars",
-      "source": "./progress-bars",
-      "description": "A HUD-style progress bar above the prompt that follows Claude's task list by itself, always on while the mod is loaded. No network, no sounds, no gating.",
-      "version": "0.1.2"
     }
   ]
 }

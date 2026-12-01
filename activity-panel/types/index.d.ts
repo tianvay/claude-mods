@@ -57,9 +57,6 @@ export type Plan = {
   finishedAt?: number
 }
 
-/** The panel's look: arc (default), visor or comb. */
-export type SkinId = 'arc' | 'visor' | 'comb'
-
 declare module 'claude-code' {
   interface PluginState {
     'activity-panel': {
@@ -75,8 +72,6 @@ declare module 'claude-code' {
       plan: Shaped<Plan>
       /** The person's last prompt, shortened: the name a new plan gets. */
       planTitle: string
-      /** The chosen look; kept across sessions in $.store. */
-      skin: SkinId
       /** The find field under FILES is shown. */
       searchOpen: boolean
     }
