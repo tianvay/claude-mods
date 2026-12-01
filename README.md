@@ -9,7 +9,7 @@ Small add-ons for [Claude Code](https://claude.com/claude-code) that make it nic
 | **[folder-check](folder-check)** <sub>v0.1.2</sub> | Warns before the first prompt when the session runs without a project folder, and lets you pick one or carry on without. | Type `/folder` in Claude |
 | **[hut-parade](hut-parade)** <sub>v0.1.3</sub> | Seitenleiste mit allen Agents/Sub-Agents: das Maskottchen trägt je Aufgabe einen anderen Hut (Recherche, Design, Coding, Übersetzung …) und ein passendes Accessoire | Type `/hats` in Claude |
 | **[mod-switch](mod-switch)** <sub>v0.1.6</sub> | A side panel listing your mods, with an on/off switch for each. | Type `/mods` in Claude |
-| **[progress-bars](progress-bars)** <sub>v0.1.0</sub> | Live plan progress bars above the prompt, moved by Claude through one local tool. No network, no sounds, no gating. | Type `/progress-clear` in Claude |
+| **[progress-bars](progress-bars)** <sub>v0.1.1</sub> | Live plan progress bars above the prompt, moved by Claude through one local tool. No network, no sounds, no gating. | Type `/progress-clear` in Claude |
 
 You need Claude Code installed first. If you use the **Claude desktop app** and can see a **Code** tab, you already have it.
 
