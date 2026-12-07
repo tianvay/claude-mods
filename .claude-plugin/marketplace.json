@@ -9,7 +9,7 @@
       "name": "activity-panel",
       "source": "./activity-panel",
       "description": "A HUD side panel showing what Claude is doing right now (thinking, waiting on the model, or stuck on a command), its task list as an arc-reactor progress ring, and which files it opened, edited and committed. Catppuccin Mocha colours.",
-      "version": "0.1.10"
+      "version": "0.1.11"
     },
     {
       "name": "braindump",

@@ -56,7 +56,7 @@ function arcPath(cx: number, cy: number, r: number, a0: number, a1: number): str
 
 // ── A · arc reactor ────────────────────────────────────────────────────────
 
-export type ReactorMode = 'idle' | 'waiting' | 'working' | 'slow' | 'fault' | 'done' | 'stopped'
+export type ReactorMode = 'idle' | 'waiting' | 'working' | 'slow' | 'fault' | 'done' | 'stopped' | 'relay'
 
 export type Reactor = {
   /** One segment per plan step; empty for no plan. */
@@ -68,6 +68,35 @@ export type Reactor = {
   sub: string
   /** The phase colour (waiting, thinking, writing, tool, slow, stuck…): the ring takes it on. */
   color: string
+  /** Relay mode: the share of the reply wait still left, 0–1. Quantise it before passing it in. */
+  left?: number
+}
+
+/**
+ * Relay mode's ring: the wait still left as a still arc over the track, and two signal
+ * waves running out from it. The waves loop on the wall clock (see onClock); the second
+ * runs half a cycle behind the first through its keyTimes, not a `begin`, which onClock
+ * would leave alone. Its jump back sits where both its values are invisible.
+ */
+function relayRing(c: number, R: number, w: number, outer: number, lead: string, dim: string, left: number): string {
+  const frac = Math.max(0, Math.min(1, left))
+  const arc =
+    frac >= 0.999
+      ? `<circle cx="${c}" cy="${c}" r="${R}" fill="none" stroke="${lead}" stroke-width="${w}" filter="url(#g)"/>`
+      : frac > 0.004
+        ? `<path d="${arcPath(c, c, R, 0, frac * 360)}" stroke="${lead}" stroke-width="${w}" fill="none" filter="url(#g)"/>`
+        : ''
+  const r0 = +(R + w / 2).toFixed(2)
+  const mid = +((r0 + outer) / 2).toFixed(2)
+  const wave1 =
+    `<circle cx="${c}" cy="${c}" r="${r0}" fill="none" stroke="${lead}" stroke-width="1.5">` +
+    `<animate attributeName="r" values="${r0};${outer}" dur="2.4s" repeatCount="indefinite"/>` +
+    `<animate attributeName="stroke-opacity" values=".7;0" dur="2.4s" repeatCount="indefinite"/></circle>`
+  const wave2 =
+    `<circle cx="${c}" cy="${c}" r="${mid}" fill="none" stroke="${lead}" stroke-width="1.5">` +
+    `<animate attributeName="r" values="${mid};${outer};${r0};${mid}" keyTimes="0;.5;.5;1" dur="2.4s" repeatCount="indefinite"/>` +
+    `<animate attributeName="stroke-opacity" values=".35;0;.7;.35" keyTimes="0;.5;.5;1" dur="2.4s" repeatCount="indefinite"/></circle>`
+  return `<circle cx="${c}" cy="${c}" r="${R}" fill="none" stroke="${dim}" stroke-width="${w}"/>` + wave1 + wave2 + arc
 }
 
 /**
@@ -93,7 +122,9 @@ export function arcReactor(P: Palette, r: Reactor, size = 132): Art {
 
   let ring = ''
   const w = size * 0.068
-  if (r.steps.length > 0) {
+  if (r.mode === 'relay') {
+    ring = relayRing(c, R, w, +(size * 0.455).toFixed(2), lead, P.dim, r.left ?? 1)
+  } else if (r.steps.length > 0) {
     const n = r.steps.length
     const seg = 360 / n
     const gap = n > 8 ? 4 : 7
@@ -115,7 +146,7 @@ export function arcReactor(P: Palette, r: Reactor, size = 132): Art {
   }
 
   const inner =
-    `<g>${isStill ? '' : spinAround(c, c, '5s', true)}<circle cx="${c}" cy="${c}" r="${size * 0.273}" fill="none" stroke="${isStill ? dark : lead}" stroke-opacity="${isStill ? 0.35 : 0.55}" stroke-width="1.5" stroke-dasharray="3 6"/></g>`
+    `<g>${isStill ? '' : spinAround(c, c, r.mode === 'relay' ? '9s' : '5s', true)}<circle cx="${c}" cy="${c}" r="${size * 0.273}" fill="none" stroke="${isStill ? dark : lead}" stroke-opacity="${isStill ? 0.35 : 0.55}" stroke-width="1.5" stroke-dasharray="3 6"/></g>`
   const centerSize = r.center.length > 4 ? size * 0.13 : size * 0.2
   return svg(
     size,

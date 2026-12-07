@@ -57,6 +57,21 @@ export type Plan = {
   finishedAt?: number
 }
 
+/** One line of the Discord bridge's traffic: up = sent to the person, down = their reply. */
+export type UplinkEvent = { at: number; dir: 'up' | 'down' | 'info'; kind: string; text: string }
+
+/**
+ * A Discord bridge beside the session, read from its folder. `present` false: no bridge,
+ * nothing about it is drawn. `waitUntil` set: the turn ended and a reply is awaited.
+ */
+export type Uplink = {
+  present: boolean
+  isOn: boolean
+  waitSince?: number
+  waitUntil?: number
+  events: UplinkEvent[]
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'activity-panel': {
@@ -74,6 +89,8 @@ declare module 'claude-code' {
       planTitle: string
       /** The find field under FILES is shown. */
       searchOpen: boolean
+      /** The Discord bridge's state for this session, polled from its folder. */
+      uplink: Shaped<Uplink>
     }
   }
 }

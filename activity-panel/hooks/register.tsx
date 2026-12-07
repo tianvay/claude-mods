@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderNode, Timer } from 'claude-code'
 
-import type { Activity, BgTask, DirEntry, FileMark, Phase, Plan, Running } from '../types'
+import type { Activity, BgTask, DirEntry, FileMark, Phase, Plan, Running, Uplink, UplinkEvent } from '../types'
 
 import {
   arcReactor,
@@ -52,10 +52,93 @@ const showAllTouched = atom({ plugin: 'activity-panel', key: 'showAllTouched' } 
 const plan = atom({ plugin: 'activity-panel', key: 'plan' } as const, NO_PLAN, { shape: 'p1' })
 const planTitle = atom({ plugin: 'activity-panel', key: 'planTitle' } as const, '')
 const searchOpen = atom({ plugin: 'activity-panel', key: 'searchOpen' } as const, false)
+const NO_UPLINK: Uplink = { present: false, isOn: false, events: [] }
+const uplink = atom({ plugin: 'activity-panel', key: 'uplink' } as const, NO_UPLINK, { shape: 'u1' })
 
 // Module variables start over on every reload; session.start sets them again.
 let root = ''
 let ticker: Timer | undefined
+
+// ── Discord bridge (optional): its folder holds sessions_on/<id>, waiting/<id>.json and
+// events/<id>.jsonl. No folder, no bridge: nothing about it is drawn. ──
+const UPLINK_POLL_MS = 2000
+/** The wait ring moves in steps of 1/120 of the wait, so its image changes rarely. */
+const RELAY_STEPS = 120
+const REPLY_FLASH_MS = 8000
+const UPLINK_ROWS = 6
+let bridgeDir = ''
+let sessionId = ''
+let uplinkTimer: Timer | undefined
+let uplinkSeen = ''
+let eventsMtime = -1
+let eventsCache: UplinkEvent[] = []
+
+async function findBridge($: $): Promise<string> {
+  const set = await $.env.get('DISCORD_BRIDGE_DIR')
+  if (set) return norm(set)
+  const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? ''
+  return home === '' ? '' : `${norm(home)}/Documents/claude/discord-bot`
+}
+
+async function readEvents($: $): Promise<UplinkEvent[]> {
+  const path = `${bridgeDir}/events/${sessionId}.jsonl`
+  const st = await $.fs.stat(path).catch(() => undefined)
+  const mtime = st ? Number((st as { mtimeMs?: number }).mtimeMs ?? 0) : 0
+  if (mtime === eventsMtime) return eventsCache
+  eventsMtime = mtime
+  if (!st) return (eventsCache = [])
+  const text = await $.fs.read(path).catch(() => '')
+  const list: UplinkEvent[] = []
+  for (const line of String(text).split('\n')) {
+    try {
+      const v = JSON.parse(line) as UplinkEvent
+      if (typeof v.at === 'number') list.push({ at: v.at, dir: v.dir, kind: String(v.kind), text: String(v.text ?? '') })
+    } catch {
+      // a half-written line: skipped
+    }
+  }
+  return (eventsCache = list)
+}
+
+/** Reads the bridge's files; writes the atom only when something changed, so the pane redraws only then. */
+async function pollUplink($: $) {
+  if (bridgeDir === '' || sessionId === '') return
+  let next: Uplink = NO_UPLINK
+  if (await $.fs.exists(`${bridgeDir}/bridge.py`).catch(() => false)) {
+    const isOn = await $.fs.exists(`${bridgeDir}/sessions_on/${sessionId}`).catch(() => false)
+    let waitSince: number | undefined
+    let waitUntil: number | undefined
+    const raw = await $.fs.read(`${bridgeDir}/waiting/${sessionId}.json`).catch(() => '')
+    if (raw !== '') {
+      try {
+        const w = JSON.parse(String(raw)) as { since?: number; until?: number }
+        if (typeof w.since === 'number' && typeof w.until === 'number') {
+          waitSince = w.since
+          waitUntil = w.until
+        }
+      } catch {
+        // being written: the next poll reads it
+      }
+    }
+    next = { present: true, isOn, waitSince, waitUntil, events: await readEvents($) }
+  }
+  const seen = JSON.stringify(next)
+  const t = await $.clock.now()
+  if (seen !== uplinkSeen) {
+    uplinkSeen = seen
+    await update($, uplink, () => next)
+  }
+  // Between turns the ticker sleeps; while a reply is awaited or a reply just came in,
+  // the wait read-outs and the flash still need the clock.
+  const lastDown = [...next.events].reverse().find(x => x.dir === 'down')
+  const isFlashing = lastDown !== undefined && Date.now() - lastDown.at < REPLY_FLASH_MS + UPLINK_POLL_MS
+  if (!ticker && (next.waitUntil !== undefined || isFlashing)) await update($, now, () => t)
+}
+
+function startUplink($: $) {
+  if (uplinkTimer) return
+  uplinkTimer = $.clock.every(UPLINK_POLL_MS, () => void safe(() => pollUplink($)))
+}
 
 /**
  * Each image's markup, tied to the clock once: the moment its content first showed.
@@ -260,6 +343,14 @@ export const register: Register = on => {
     await safe(() => syncRoot($))
     await safe(() => $.command.register({ name: 'activity', description: 'Open the activity panel' }))
     if (!known) await safe(() => listDir($, ''))
+    await safe(async () => {
+      bridgeDir = await findBridge($)
+      sessionId = await $.session.id()
+      uplinkSeen = ''
+      eventsMtime = -1
+      await pollUplink($)
+      startUplink($)
+    })
     // If a reload landed mid-turn, keep the clock running for the drawing.
     await safe(async () => {
       if ((await read($, activity)).phase !== 'idle') startTicker($)
@@ -671,6 +762,25 @@ export const register: Register = on => {
       if (a.current) subtitle = a.current.path
     }
 
+    // ── Discord uplink: a reply awaited after the turn turns the hero into relay mode ──
+    const up = await read($, uplink)
+    const lastDown = [...up.events].reverse().find(x => x.dir === 'down')
+    const isReplyFlash = up.present && lastDown !== undefined && wall - lastDown.at < REPLY_FLASH_MS
+    const isRelay =
+      up.present && up.isOn && a.phase === 'idle' && up.waitSince !== undefined && up.waitUntil !== undefined && up.waitUntil > wall
+    let relayLeft = 1
+    if (isRelay) {
+      const total = Math.max(1, up.waitUntil! - up.waitSince!)
+      const leftMs = Math.max(0, up.waitUntil! - wall)
+      relayLeft = Math.ceil((leftMs / total) * RELAY_STEPS) / RELAY_STEPS
+      mode = 'relay'
+      tone = P.read
+      kicker = 'UPLINK · AWAITING REPLY'
+      title = 'Waiting for your reply'
+      meta = `on Discord · ${fmt(wall - up.waitSince!)} so far · ${fmt(leftMs)} left`
+      warn = ''
+    }
+
     // ── the plan ────────────────────────────────────────────────
     const hasPlan = pl.steps.length > 0
     const planDone = pl.steps.filter(s => s.status === 'done').length
@@ -678,13 +788,15 @@ export const register: Register = on => {
     const activeStep = pl.steps.find(s => s.status === 'active')
     const failedStep = pl.steps.find(s => s.status === 'failed')
     const ringMode: ReactorMode = hasPlan && pl.isFinished ? 'done' : hasPlan && a.phase === 'idle' && mode === 'done' ? 'idle' : mode
-    const reactor = arcReactor(P, {
-      steps: hasPlan ? pl.steps.map(s => s.status) : [],
-      mode: failedStep ? 'fault' : ringMode,
-      center: hasPlan ? `${planPct}%` : word,
-      sub: hasPlan ? `${pad2(planDone)}/${pad2(pl.steps.length)}` : a.phase === 'idle' ? (a.endReason ? 'TURN' : 'STANDBY') : 'LIVE',
-      color: tone,
-    })
+    const reactor = isRelay
+      ? arcReactor(P, { steps: [], mode: 'relay', center: 'RX', sub: 'DISCORD', color: tone, left: relayLeft })
+      : arcReactor(P, {
+          steps: hasPlan ? pl.steps.map(s => s.status) : [],
+          mode: failedStep ? 'fault' : ringMode,
+          center: hasPlan ? `${planPct}%` : word,
+          sub: hasPlan ? `${pad2(planDone)}/${pad2(pl.steps.length)}` : a.phase === 'idle' ? (a.endReason ? 'TURN' : 'STANDBY') : 'LIVE',
+          color: tone,
+        })
     // the active step takes the phase colour too, as the ring does
     const live = a.phase === 'idle' ? P.live : tone
     const stepColor = (s: Plan['steps'][number]) =>
@@ -977,6 +1089,98 @@ export const register: Register = on => {
         </Box>
       ) : null
 
+    // ── Discord uplink: the switch in the hero's header, and its traffic ──
+    const toggleUplink = async () => {
+      if (bridgeDir === '' || sessionId === '') return
+      const marker = `${bridgeDir}/sessions_on/${sessionId}`
+      await safe(async () => {
+        if ((await read($, uplink)).isOn) {
+          await $.fs.remove(marker)
+          // stops a reply wait still running for this session
+          await $.fs.remove(`${bridgeDir}/active/${sessionId}`).catch(() => undefined)
+        } else await $.fs.write(marker, '')
+      })
+      await safe(() => pollUplink($))
+    }
+    const uplinkState: [string, string, string] | undefined = !up.present
+      ? undefined
+      : isReplyFlash
+        ? ['◆', 'REPLY IN', P.ok]
+        : isRelay
+          ? ['◈', 'DISCORD · WAITING', P.read]
+          : up.isOn
+            ? ['◆', 'DISCORD', P.read]
+            : ['◇', 'DISCORD OFF', P.grey]
+    const uplinkPill = uplinkState ? (
+      <Button key="uplink-toggle" plain label={up.isOn ? 'Turn the Discord bridge off' : 'Turn the Discord bridge on'} onPress={toggleUplink}>
+        <Text color={uplinkState[2]} mono bold={up.isOn}>
+          {uplinkState[0]} {uplinkState[1]}
+        </Text>
+      </Button>
+    ) : null
+
+    const upEvents = up.events
+    const ups = upEvents.filter(x => x.dir === 'up')
+    const downs = upEvents.filter(x => x.dir === 'down')
+    // the time from each reply's last message before it to the reply
+    const replyTimes = downs
+      .map(d => {
+        const before = [...ups].reverse().find(u => u.at < d.at)
+        return before ? d.at - before.at : undefined
+      })
+      .filter((x): x is number => x !== undefined)
+    const avgReply = replyTimes.length > 0 ? replyTimes.reduce((s, x) => s + x, 0) / replyTimes.length : undefined
+    const eventLabel = (x: UplinkEvent) =>
+      x.kind === 'turn'
+        ? 'Turn sent'
+        : x.kind === 'notify'
+          ? 'Needs you in the app'
+          : x.kind === 'reply'
+            ? `“${x.text}”`
+            : x.kind === 'timeout'
+              ? 'Wait ran out'
+              : x.kind === 'on'
+                ? 'Bridge on'
+                : x.kind === 'off'
+                  ? 'Bridge off'
+                  : x.text
+    const eventMark = (x: UplinkEvent): [string, string] =>
+      x.dir === 'down' ? ['↓', P.ok] : x.kind === 'notify' ? ['↑', P.warn] : x.dir === 'up' ? ['↑', P.read] : ['·', P.deep]
+    const uplinkBlock =
+      up.present && (up.isOn || upEvents.length > 0) ? (
+        <Box flexDirection="column" gap={0}>
+          {section(
+            'UPLINK',
+            `${ups.length} ↑ · ${downs.length} ↓${avgReply !== undefined ? ` · avg reply ${fmt(avgReply)}` : ''}`,
+          )}
+          {upEvents.length === 0 ? (
+            <Text size="footnote" mono color={P.deep}>
+              {G.pending} Nothing sent yet. The first message goes out when this turn ends.
+            </Text>
+          ) : (
+            [...upEvents]
+              .reverse()
+              .slice(0, UPLINK_ROWS)
+              .map(x => {
+                const [arrow, hex] = eventMark(x)
+                return (
+                  <Box flexDirection="row" gap={1}>
+                    <Text size="footnote" mono color={P.deep} tabular>
+                      {clockTime(x.at).slice(0, 5)}
+                    </Text>
+                    <Text size="footnote" mono bold color={hex}>
+                      {arrow}
+                    </Text>
+                    <Text size="footnote" mono color={x.dir === 'down' ? P.accentHi : P.muted} wrap="truncate-end">
+                      {short(eventLabel(x), Math.max(16, cols - 12))}
+                    </Text>
+                  </Box>
+                )
+              })
+          )}
+        </Box>
+      ) : null
+
     // ── the hero: A · arc reactor; `foot` is the read-outs and the log, inside the same frame ──
     const heroOf = (foot: RenderNode) => (
       <Box flexDirection="column" borderStyle="round" borderColor={tone} paddingX={1} paddingY={Svg ? 1 : 0}>
@@ -989,11 +1193,14 @@ export const register: Register = on => {
               {kicker}
             </Text>
           </Box>
-          {turnMs > 0 && (
-            <Text color={P.deep} mono tabular>
-              T+{tPlus(turnMs)}
-            </Text>
-          )}
+          <Box flexDirection="row" gap={2} alignItems="center">
+            {uplinkPill}
+            {turnMs > 0 && (
+              <Text color={P.deep} mono tabular>
+                T+{tPlus(turnMs)}
+              </Text>
+            )}
+          </Box>
         </Box>
         <Box flexDirection="row" alignItems="center" gap={2} marginTop={Svg ? 1 : 0}>
           {Svg && art(reactor, kicker, true)}
@@ -1119,6 +1326,8 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column" gap={1}>
         {heroArc}
+
+        {uplinkBlock}
 
         {/* all files */}
         <Box flexDirection="column" gap={Svg ? 1 : 0}>
