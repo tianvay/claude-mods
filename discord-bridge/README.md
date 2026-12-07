@@ -8,6 +8,7 @@ When Claude finishes a turn, a Discord bot sends you its final answer as a DM. R
 - Each DM ends with the time until which the session waits for your reply (4 hours by default).
 - When Claude needs a permission, you get a ⏳ note. Approve it in the app.
 - Several sessions at once: use Discord's **Reply** on a message and your answer goes to the session that sent it. A message without a reply goes to the session that wrote to you last.
+- You can also write while Claude is still working. Those messages are picked up when the turn ends: you still get the turn-end DM, with a 📥 note that Claude carries straight on with your message, and each one gets its ✅.
 - Off by default in every session. Switch it on per session (see below). The **activity-panel** mod asks you with two buttons at the first prompt; without it, the bridge's own prompt hook asks.
 
 It is a plain Python 3 script with no extra packages, and works on Windows, macOS and Linux (including WSL).
@@ -36,6 +37,43 @@ It is a plain Python 3 script with no extra packages, and works on Windows, macO
 
 If you use the activity-panel mod and the folder is not `~/Documents/claude/discord-bot`, set the environment variable `DISCORD_BRIDGE_DIR` to its path.
 
+## Linux (and macOS) step by step
+
+1. **Check Python 3** (most distributions have it):
+
+   ```bash
+   python3 --version
+   ```
+
+   If it is missing: `sudo apt install python3` (Debian/Ubuntu) or `sudo dnf install python3` (Fedora). No other packages are needed.
+
+2. **Get the folder.** Either clone the repository and use `discord-bridge` in it, or copy just that folder:
+
+   ```bash
+   git clone https://github.com/tianvay/claude-mods.git ~/claude-mods
+   cd ~/claude-mods/discord-bridge
+   ```
+
+3. **Create `.env`** with the same bot token and user ID you use elsewhere (or a second bot, see below):
+
+   ```bash
+   cp .env.example .env
+   nano .env
+   chmod 600 .env
+   ```
+
+4. **Add the hooks** from step 4 above to `~/.claude/settings.json`, with `"command": "python3"` and the full path, for example `"/home/you/claude-mods/discord-bridge/bridge.py"`. `~` is not expanded there, so write out the home folder (`echo $HOME` shows it).
+
+5. **Test:** `python3 bridge.py test` should send you a DM. Then start Claude Code (`claude`), and in a session switch the bridge on with `python3 /home/you/claude-mods/discord-bridge/bridge.py on` (or let the prompt hook ask you).
+
+6. **Optional, for the activity-panel mod:** add `export DISCORD_BRIDGE_DIR=/home/you/claude-mods/discord-bridge` to `~/.bashrc`, so the mod finds the bridge.
+
+7. **Times in the DM footer** use the computer's time zone. If they look off, check `timedatectl` and set yours with `sudo timedatectl set-timezone Europe/Berlin`.
+
+**WSL on the same Windows PC:** you don't need a copy. Point the hooks at the Windows folder through `/mnt/c/...` and use `python3`; both share the same `.env` and state.
+
+**Two computers with the same bot** (for example a desktop and a laptop): each keeps its own state and only knows its own messages. Use Discord's **Reply** on the message you are answering, then the right computer picks it up. A plain message without Reply could be taken by whichever computer is waiting. If that gets confusing, create a second bot for the laptop.
+
 ## Use
 
 ```
@@ -56,4 +94,4 @@ These use `CLAUDE_CODE_SESSION_ID`, so run them from inside the session (or ask 
 | `POLL_SECONDS` | `4` | How often Discord is checked for your reply |
 | `ASK_VIA_DISCORD` | `1` | Claude asks questions as plain text instead of a dialog, so they reach Discord |
 
-Run the bridge on one computer per bot at a time; two computers waiting on the same bot could both pick up a reply.
+Running it on two computers with one bot works if you answer with Discord's **Reply** (see the Linux section).

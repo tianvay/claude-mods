@@ -242,16 +242,87 @@ def set_waiting(session, until_ms=None):
 
 # ---------- commands ----------
 
+DISCORD_EPOCH_MS = 1420070400000
+
+
+def snowflake_now():
+    """A Discord message id for the current moment: messages after it were sent later."""
+    return str((now_ms() - DISCORD_EPOCH_MS) << 22)
+
+
+def set_listen_from(session, msg_id):
+    """Remember where this session's current turn started in the DM channel."""
+    st = read_state()
+    st.setdefault("listen_from", {})[session] = msg_id
+    st["listen_from"] = dict(list(st["listen_from"].items())[-100:])
+    write_state(st)
+
+
+def replies_for(session, msgs, st):
+    """The user's unconsumed, non-empty messages among msgs that belong to session, oldest first."""
+    out = []
+    for m in sorted(msgs, key=lambda m: int(m["id"])):
+        if (m.get("author") or {}).get("id") != USER_ID or m["id"] in st.get("consumed", []):
+            continue
+        ref = (m.get("message_reference") or {}).get("message_id")
+        owner = st.get("sent", {}).get(ref) if ref else st.get("latest_session")
+        if owner == session and (m.get("content") or "").strip():
+            out.append(m)
+    return out
+
+
+def take(session, msgs):
+    """Mark msgs consumed, react with a check mark, and return their joined text."""
+    ch = dm_channel()
+    st = read_state()
+    st.setdefault("consumed", []).extend(m["id"] for m in msgs)
+    st.setdefault("listen_from", {})[session] = msgs[-1]["id"]  # the next turn starts here
+    write_state(st)
+    for m in msgs:
+        try:
+            api("PUT", "/channels/%s/messages/%s/reactions/%s/@me" % (ch, m["id"], "%E2%9C%85"))
+        except Exception as e:
+            log("react: %s" % e)
+    return "\n\n".join(m["content"].strip() for m in msgs)
+
+
+def queued_replies(session):
+    """Messages the user sent while this session's turn was still running."""
+    since = read_state().get("listen_from", {}).get(session)
+    if not since:
+        return []
+    try:
+        msgs = api("GET", "/channels/%s/messages?after=%s&limit=50" % (dm_channel(), since)) or []
+    except Exception as e:
+        log("queued: %s" % e)
+        return []
+    return replies_for(session, msgs, read_state())
+
+
+def deliver(session, text):
+    event(session, "down", "reply", text)
+    sys.stderr.buffer.write(("Antwort des Nutzers über Discord:\n%s\n" % text).encode("utf-8"))
+    sys.stderr.flush()
+    return 2
+
+
 def cmd_stop(inp):
     session = inp.get("session_id") or "unknown"
     text = last_assistant_text(inp) or "(keine Textantwort)"
+    header = "**[%s]** Turn beendet – antworte hier, dann mache ich weiter.\n\n%s" % (label(inp), text)
+    queued = queued_replies(session)
+    if queued:
+        n = len(queued)
+        send(header, session, "\n\n📥 %s von zwischendurch habe ich schon bekommen, ich mache direkt damit weiter."
+             % ("Deine Nachricht" if n == 1 else "Deine %d Nachrichten" % n))
+        event(session, "up", "turn", text)
+        return deliver(session, take(session, queued))
     deadline = time.time() + WAIT_MINUTES * 60
     hours, mins = divmod(int(round(WAIT_MINUTES)), 60)
     span = ("%d Std." % hours if hours else "") + (" %d Min." % mins if mins else "")
     footer = "\n\n⏱ Ich warte bis **%s Uhr** (%s) auf deine Antwort hier, danach nur noch in der App." % (
         time.strftime("%H:%M", time.localtime(deadline)), span.strip())
-    ids = send("**[%s]** Turn beendet – antworte hier, dann mache ich weiter.\n\n%s" % (label(inp), text),
-               session, footer)
+    ids = send(header, session, footer)
     marker = ids[-1]
     with open(active_path(session), "w") as f:
         f.write(marker)
@@ -265,10 +336,7 @@ def cmd_stop(inp):
         if time.time() >= deadline:
             event(session, "info", "timeout", "Wartezeit abgelaufen")
         return 0
-    event(session, "down", "reply", result)
-    sys.stderr.buffer.write(("Antwort des Nutzers über Discord:\n%s\n" % result).encode("utf-8"))
-    sys.stderr.flush()
-    return 2
+    return deliver(session, result)
 
 
 def wait_for_reply(session, marker, deadline):
@@ -287,28 +355,13 @@ def wait_for_reply(session, marker, deadline):
         except Exception as e:
             log("poll: %s" % e)
             continue
-        st = read_state()
-        for m in sorted(msgs, key=lambda m: int(m["id"])):
-            if (m.get("author") or {}).get("id") != USER_ID or m["id"] in st.get("consumed", []):
-                continue
-            ref = (m.get("message_reference") or {}).get("message_id")
-            owner = st.get("sent", {}).get(ref) if ref else st.get("latest_session")
-            if owner != session:
-                continue
-            reply = (m.get("content") or "").strip()
-            if not reply:
-                continue
-            st.setdefault("consumed", []).append(m["id"])
-            write_state(st)
+        found = replies_for(session, msgs, read_state())
+        if found:
             try:
                 os.remove(active_path(session))
             except OSError:
                 pass
-            try:
-                api("PUT", "/channels/%s/messages/%s/reactions/%s/@me" % (ch, m["id"], "%E2%9C%85"))
-            except Exception as e:
-                log("react: %s" % e)
-            return reply
+            return take(session, found[:1])
     return None
 
 
@@ -391,10 +444,13 @@ def first_prompt(inp):
 
 
 def cmd_prompt(inp):
+    session = inp.get("session_id") or "unknown"
     try:
-        os.remove(active_path(inp.get("session_id") or "unknown"))
+        os.remove(active_path(session))
     except OSError:
         pass
+    # A new turn starts now: Discord messages from here on are picked up at its end.
+    set_listen_from(session, snowflake_now())
     return 0
 
 
