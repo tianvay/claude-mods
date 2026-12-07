@@ -1,0 +1,13 @@
+# Secrets and runtime state: never commit
+.env
+state.json
+state.json.tmp
+bridge.log
+disabled
+__pycache__/
+active/
+asked/
+events/
+pending/
+sessions_on/
+waiting/

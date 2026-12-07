@@ -104,6 +104,7 @@ if (process.argv.includes('--check')) {
     ['Slack token', /xox[abprs]-[A-Za-z0-9-]{10,}/],
     ['Google API key', /AIza[0-9A-Za-z_-]{35}/],
     ['private key', /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
+    ['Discord bot token', /\b[MNO][A-Za-z\d_-]{23,27}\.[A-Za-z\d_-]{6}\.[A-Za-z\d_-]{27,}\b/],
   ]
   const files = execFileSync('git', ['-C', root, 'ls-files', '-co', '--exclude-standard'], { encoding: 'utf8' })
     .split('\n')
