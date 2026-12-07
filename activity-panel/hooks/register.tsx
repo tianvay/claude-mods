@@ -135,6 +135,52 @@ async function pollUplink($: $) {
   if (!ticker && (next.waitUntil !== undefined || isFlashing)) await update($, now, () => t)
 }
 
+// The first-prompt question (a fixed rule of the person's): asked here as a click choice.
+// It writes asked/<id> before the prompt goes on, so the bridge's own UserPromptSubmit
+// hook, which runs inside next(e), stays silent; where this mod is not loaded that hook
+// still asks by blocking the prompt.
+const DISCORD_YES = 'Ja, einschalten'
+const DISCORD_NO = 'Nein'
+const DISCORD_QUESTION = 'Discord-Bridge für diese Sitzung einschalten?'
+let isAskingDiscord = false
+
+/** True when this session should be asked: bridge here, off, not yet asked, someone at the screen. */
+async function shouldAskDiscord($: $): Promise<boolean> {
+  if (bridgeDir === '' || sessionId === '') return false
+  if ((await $.env.get('CLAUDE_CODE_SESSION_ATTENDED')) === '0') return false
+  if (await $.fs.exists(`${bridgeDir}/disabled`).catch(() => false)) return false
+  if (!(await $.fs.exists(`${bridgeDir}/bridge.py`).catch(() => false))) return false
+  if (await $.fs.exists(`${bridgeDir}/asked/${sessionId}`).catch(() => false)) return false
+  return !(await $.fs.exists(`${bridgeDir}/sessions_on/${sessionId}`).catch(() => false))
+}
+
+/** Asks, switches, and returns the note Claude reads beside the prompt. */
+async function askDiscord($: $): Promise<string> {
+  let answer = DISCORD_NO
+  try {
+    answer = (await $.ui.ask(DISCORD_QUESTION, { options: [DISCORD_YES, DISCORD_NO], header: 'Discord' })).trim()
+  } catch {
+    answer = DISCORD_NO // dismissed
+  }
+  const isYes = answer === DISCORD_YES || /^(ja|j|yes|y|an|ok|okay)\b/i.test(answer)
+  await $.fs.write(`${bridgeDir}/asked/${sessionId}`, answer)
+  if (isYes) {
+    await $.fs.write(`${bridgeDir}/sessions_on/${sessionId}`, String(Date.now()))
+    await safe(async () => {
+      const path = `${bridgeDir}/events/${sessionId}.jsonl`
+      const old = String(await $.fs.read(path).catch(() => ''))
+      const line = JSON.stringify({ at: Date.now(), dir: 'info', kind: 'on', text: 'Bridge eingeschaltet' })
+      await $.fs.write(path, (old === '' || old.endsWith('\n') ? old : old + '\n') + line + '\n')
+    })
+  }
+  uplinkSeen = ''
+  await safe(() => pollUplink($))
+  $.ui.toast(isYes ? 'Discord-Bridge für diese Sitzung eingeschaltet.' : 'Discord-Bridge bleibt aus.')
+  return isYes
+    ? 'The Discord-bridge question was asked by the activity-panel mod and the user clicked yes: the bridge is ON for this session. Do not ask about it again. At turn end their Discord reply may come back as a Stop-hook message; ask questions as plain text at the end of the turn.'
+    : 'The Discord-bridge question was asked by the activity-panel mod and the user chose no: the bridge stays OFF for this session. Do not ask about it again.'
+}
+
 function startUplink($: $) {
   if (uplinkTimer) return
   uplinkTimer = $.clock.every(UPLINK_POLL_MS, () => void safe(() => pollUplink($)))
@@ -369,6 +415,21 @@ export const register: Register = on => {
       await update($, planTitle, () => shorten(e.text, 56))
       if ((await read($, plan)).isFinished) await update($, plan, () => NO_PLAN)
     })
+    // The Discord question, once per session, on the person's own first prompt.
+    const from = e.origin?.kind
+    const isTyped = from === undefined || from === 'composer' || from === 'bridge' || from === 'sdk'
+    if (isTyped && e.command === undefined && !e.isMeta && !isAskingDiscord) {
+      let note: string | undefined
+      isAskingDiscord = true
+      try {
+        if (await shouldAskDiscord($)) note = await askDiscord($)
+      } catch {
+        // the bridge's own hook asks instead
+      } finally {
+        isAskingDiscord = false
+      }
+      if (note !== undefined) return next({ ...e, context: [...(e.context ?? []), note] })
+    }
     return next(e)
   }).catch(($, e, next) => next(e))
 
