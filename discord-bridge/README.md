@@ -7,6 +7,7 @@ When Claude finishes a turn, a Discord bot sends you its final answer as a DM. R
 - Only the final message of each turn is sent, never Claude's in-between notes or idle reminders.
 - Each DM ends with the time until which the session waits for your reply (4 hours by default).
 - When Claude needs a permission, you get a ⏳ note. Approve it in the app.
+- When Claude asks to control your computer (computer use) and the dialog is still open after 15 seconds, you get a 🖥️ note with the apps it wants. Requests for apps that are already allowed are not sent.
 - Several sessions at once: use Discord's **Reply** on a message and your answer goes to the session that sent it. A message without a reply goes to the session that wrote to you last.
 - You can also write while Claude is still working. Those messages are picked up when the turn ends: you still get the turn-end DM, with a 📥 note that Claude carries straight on with your message, and each one gets its ✅.
 - Off by default in every session. Switch it on per session (see below). The **activity-panel** mod asks you with two buttons at the first prompt; without it, the bridge's own prompt hook asks.
@@ -26,7 +27,11 @@ It is a plain Python 3 script with no extra packages, and works on Windows, macO
        "Stop": [{ "hooks": [{ "type": "command", "command": "python", "args": ["/path/to/discord-bridge/bridge.py", "stop"], "asyncRewake": true, "timeout": 14700 }] }],
        "Notification": [{ "hooks": [{ "type": "command", "command": "python", "args": ["/path/to/discord-bridge/bridge.py", "notify"], "async": true, "timeout": 30 }] }],
        "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "python", "args": ["/path/to/discord-bridge/bridge.py", "prompt"], "timeout": 10 }] }],
-       "PreToolUse": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "python", "args": ["/path/to/discord-bridge/bridge.py", "ask"], "timeout": 10 }] }]
+       "PreToolUse": [
+         { "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "python", "args": ["/path/to/discord-bridge/bridge.py", "ask"], "timeout": 10 }] },
+         { "matcher": "mcp__computer-use__request_access", "hooks": [{ "type": "command", "command": "python", "args": ["/path/to/discord-bridge/bridge.py", "access"], "async": true, "timeout": 60 }] }
+       ],
+       "PostToolUse": [{ "matcher": "mcp__computer-use__request_access", "hooks": [{ "type": "command", "command": "python", "args": ["/path/to/discord-bridge/bridge.py", "access-done"], "timeout": 10 }] }]
      }
    }
    ```
@@ -92,6 +97,7 @@ These use `CLAUDE_CODE_SESSION_ID`, so run them from inside the session (or ask 
 | `DISCORD_USER_ID` | | Your own Discord user ID; only your messages are read |
 | `WAIT_MINUTES` | `240` | How long after a turn ends the session waits for a Discord reply |
 | `POLL_SECONDS` | `4` | How often Discord is checked for your reply |
+| `ACCESS_DELAY_SECONDS` | `15` | How long a computer-use approval dialog must stay open before you get a DM |
 | `ASK_VIA_DISCORD` | `1` | Claude asks questions as plain text instead of a dialog, so they reach Discord |
 
 Running it on two computers with one bot works if you answer with Discord's **Reply** (see the Linux section).

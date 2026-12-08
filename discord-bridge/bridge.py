@@ -7,6 +7,10 @@ Subcommands (called by hooks in ~/.claude/settings.json, hook JSON on stdin):
   prompt    User typed in the app: stop this session's Discord wait.
   ask       PreToolUse on AskUserQuestion: ask in plain text instead, so the
             question reaches Discord through the stop hook.
+  access    PreToolUse (async) on mcp__computer-use__request_access: DM the
+            approval request if it is still open after ACCESS_DELAY_SECONDS.
+  access-done
+            PostToolUse on the same tool: marks the request answered.
   test      Send a test DM (run by hand).
   on|off|status [session_id]
             Per-session switch (default: CLAUDE_CODE_SESSION_ID). Hooks only
@@ -365,6 +369,55 @@ def wait_for_reply(session, marker, deadline):
     return None
 
 
+ACCESS_DONE = os.path.join(HERE, "access_done")
+ACCESS_DELAY = float(CFG.get("ACCESS_DELAY_SECONDS", "15"))
+
+
+def access_key(inp):
+    return (inp.get("tool_use_id") or inp.get("session_id") or "unknown").replace("/", "_").replace("\\", "_")
+
+
+def cmd_access(inp):
+    """PreToolUse (async) on computer-use request_access: the approval dialog does not
+    raise a Notification, so DM it ourselves. Wait a moment first: when the apps are
+    already granted the tool returns at once (post-access marks it done) and no DM is sent."""
+    key = os.path.join(ACCESS_DONE, access_key(inp))
+    deadline = time.time() + ACCESS_DELAY
+    while time.time() < deadline:
+        if os.path.exists(key):
+            break
+        time.sleep(1)
+    if os.path.exists(key):
+        try:
+            os.remove(key)
+        except OSError:
+            pass
+        return 0
+    ti = inp.get("tool_input") or {}
+    apps = ", ".join(ti.get("apps") or []) or "?"
+    reason = (ti.get("reason") or "").strip()
+    msg = "Claude möchte den Computer steuern: %s%s" % (apps, " (%s)" % reason if reason else "")
+    send("**[%s]** 🖥️ %s\n(Bitte in der App erlauben.)" % (label(inp), msg), inp.get("session_id"))
+    event(inp.get("session_id"), "up", "notify", msg)
+    return 0
+
+
+def cmd_access_done(inp):
+    """PostToolUse on request_access: the dialog is answered (or was never shown)."""
+    os.makedirs(ACCESS_DONE, exist_ok=True)
+    with open(os.path.join(ACCESS_DONE, access_key(inp)), "w") as f:
+        f.write(str(now_ms()))
+    # Drop stale markers (a pre-hook that already gave up never removes its own).
+    for name in os.listdir(ACCESS_DONE):
+        p = os.path.join(ACCESS_DONE, name)
+        try:
+            if time.time() - os.path.getmtime(p) > 600:
+                os.remove(p)
+        except OSError:
+            pass
+    return 0
+
+
 def cmd_notify(inp):
     msg = inp.get("message") or "Claude wartet auf dich."
     # Idle reminders only repeat the turn-end DM the stop hook already sent.
@@ -527,7 +580,8 @@ def main():
     if not enabled() or not session_on(inp.get("session_id")):
         return 0
     try:
-        return {"stop": cmd_stop, "notify": cmd_notify, "prompt": cmd_prompt, "ask": cmd_ask}[cmd](inp)
+        return {"stop": cmd_stop, "notify": cmd_notify, "prompt": cmd_prompt, "ask": cmd_ask,
+                "access": cmd_access, "access-done": cmd_access_done}[cmd](inp)
     except KeyError:
         return 0
     except Exception as e:
