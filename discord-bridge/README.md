@@ -10,7 +10,7 @@ When Claude finishes a turn, a Discord bot sends you its final answer as a DM. R
 - When Claude asks to control your computer (computer use) and the dialog is still open after 15 seconds, you get a 🖥️ note with the apps it wants. Requests for apps that are already allowed are not sent.
 - Several sessions at once: use Discord's **Reply** on a message and your answer goes to the session that sent it. A message without a reply goes to the session that wrote to you last.
 - You can also write while Claude is still working. Those messages are picked up when the turn ends: you still get the turn-end DM, with a 📥 note that Claude carries straight on with your message, and each one gets its ✅.
-- Off by default in every session. Switch it on per session (see below). The **activity-panel** mod asks you with two buttons at the first prompt; without it, the bridge's own prompt hook asks.
+- Off by default in every session. At your first prompt you get a click question (**Ja, einschalten** / **Nein**): in the desktop app the **activity-panel** mod asks; in the console (for example in WSL) Claude asks it with its question dialog before it starts on your prompt. Your prompt is never held back.
 
 It is a plain Python 3 script with no extra packages, and works on Windows, macOS and Linux (including WSL).
 
@@ -31,9 +31,18 @@ It is a plain Python 3 script with no extra packages, and works on Windows, macO
          { "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "python", "args": ["/path/to/discord-bridge/bridge.py", "ask"], "timeout": 10 }] },
          { "matcher": "mcp__computer-use__request_access", "hooks": [{ "type": "command", "command": "python", "args": ["/path/to/discord-bridge/bridge.py", "access"], "async": true, "timeout": 60 }] }
        ],
-       "PostToolUse": [{ "matcher": "mcp__computer-use__request_access", "hooks": [{ "type": "command", "command": "python", "args": ["/path/to/discord-bridge/bridge.py", "access-done"], "timeout": 10 }] }]
+       "PostToolUse": [
+         { "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "python", "args": ["/path/to/discord-bridge/bridge.py", "answer"], "timeout": 10 }] },
+         { "matcher": "mcp__computer-use__request_access", "hooks": [{ "type": "command", "command": "python", "args": ["/path/to/discord-bridge/bridge.py", "access-done"], "timeout": 10 }] }
+       ]
      }
    }
+   ```
+
+   **Console only (Linux, macOS, WSL):** add this to `PreToolUse` as well. It makes sure Claude asks the bridge question before it does anything else. The shell check keeps it at a few milliseconds per tool call; Python only starts while a question is open. Leave it out where the activity-panel mod asks for you.
+
+   ```json
+   { "matcher": "*", "hooks": [{ "type": "command", "command": "sh", "args": ["-c", "[ -n \"$(ls -A /path/to/discord-bridge/asking 2>/dev/null)\" ] || exit 0; exec python3 /path/to/discord-bridge/bridge.py gate"], "timeout": 10 }] }
    ```
 
    Keep the `Stop` timeout a little above `WAIT_MINUTES` × 60 seconds.

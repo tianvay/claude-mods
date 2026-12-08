@@ -4,13 +4,18 @@ Subcommands (called by hooks in ~/.claude/settings.json, hook JSON on stdin):
   stop      Turn ended: DM the last answer, then wait in the background for a
             Discord reply and wake the session with it (exit 2 + stderr).
   notify    Claude Code notification (permission prompt, idle): DM it.
-  prompt    User typed in the app: stop this session's Discord wait.
+  prompt    User typed in the app: stop this session's Discord wait. On a
+            session's first prompt, have Claude ask the bridge question as a
+            click dialog (unless the activity-panel mod already asked).
   ask       PreToolUse on AskUserQuestion: ask in plain text instead, so the
             question reaches Discord through the stop hook.
   access    PreToolUse (async) on mcp__computer-use__request_access: DM the
             approval request if it is still open after ACCESS_DELAY_SECONDS.
   access-done
             PostToolUse on the same tool: marks the request answered.
+  gate      PreToolUse on every tool: while the first-prompt bridge question is
+            due, deny everything but AskUserQuestion (console fallback only).
+  answer    PostToolUse on AskUserQuestion: switch the bridge from the click answer.
   test      Send a test DM (run by hand).
   on|off|status [session_id]
             Per-session switch (default: CLAUDE_CODE_SESSION_ID). Hooks only
@@ -429,12 +434,7 @@ def cmd_notify(inp):
 
 
 ASKED = os.path.join(HERE, "asked")
-PENDING = os.path.join(HERE, "pending")
 YES = {"ja", "j", "jo", "jap", "yes", "y", "an", "ein", "einschalten", "discord an", "ja bitte", "klar", "ok", "okay"}
-QUESTION = (
-    "Discord-Bridge für diese Sitzung einschalten? Antworte mit ja oder nein.\n"
-    "Deine Nachricht ist gespeichert und wird direkt danach bearbeitet."
-)
 
 
 def is_yes(text):
@@ -442,58 +442,144 @@ def is_yes(text):
     return t in YES or t.startswith("ja ") or t.startswith("ja,")
 
 
-def first_prompt(inp):
-    """The hook asks the question itself, without Claude, on a session's first prompt.
+ASKING = os.path.join(HERE, "asking")
+CLICK_QUESTION = "Discord-Bridge für diese Sitzung einschalten?"
+CLICK_YES = "Ja, einschalten"
+CLICK_NO = "Nein"
 
-    1st prompt: held back (decision block) with the question; its text is kept in pending/.
-    Next prompt: read as the answer; the bridge is switched by this hook, and the kept
-    prompt is handed to Claude as the request to work on. Returns hook JSON or None.
+
+def asking_path(session):
+    os.makedirs(ASKING, exist_ok=True)
+    return os.path.join(ASKING, session)
+
+
+def asking_state(session):
+    """'new' (question due), 'tried' (dialog was opened), or None."""
+    try:
+        with open(asking_path(session)) as f:
+            return f.read().strip() or "new"
+    except OSError:
+        return None
+
+
+def set_asking(session, value):
+    p = asking_path(session)
+    if value is None:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    else:
+        with open(p, "w") as f:
+            f.write(value)
+
+
+def switch_bridge(session, on):
+    os.makedirs(SESSIONS_ON, exist_ok=True)
+    p = os.path.join(SESSIONS_ON, session)
+    if on:
+        open(p, "w").close()
+        event(session, "info", "on", "Bridge eingeschaltet")
+    elif os.path.exists(p):
+        os.remove(p)
+
+
+def ask_instruction():
+    return (
+        "FIRST, before any other tool call or work: call AskUserQuestion with exactly one question, "
+        "question \"%s\", header \"Discord\", multiSelect false, and two options: \"%s\" (description: "
+        "\"Claude schickt dir am Turn-Ende die Antwort per Discord-DM\") and \"%s\" (description: "
+        "\"Bridge bleibt in dieser Sitzung aus\"). A hook switches the bridge from the answer; run nothing "
+        "for it yourself. Then work on the user's message as usual." % (CLICK_QUESTION, CLICK_YES, CLICK_NO))
+
+
+def first_prompt(inp):
+    """On a session's first prompt, have Claude ask the bridge question as a click dialog
+    (AskUserQuestion), instead of holding the prompt back. The gate hook blocks every other
+    tool until it is asked; the answer hook switches the bridge. Returns hook JSON or None.
+    The desktop activity-panel mod asks on its own and writes asked/<sid> first, so this stays silent there.
     """
     session = inp.get("session_id") or ""
     prompt = (inp.get("prompt") or "").strip()
-    if not session or prompt.startswith("/"):
+    if not session:
         return None
-    # Unattended runs (scheduled tasks, headless) have nobody to answer: never hold them back.
+    # Old markers from abandoned sessions would make the console gate start Python on every tool call.
+    for name in os.listdir(os.path.dirname(asking_path(session))):
+        p = os.path.join(ASKING, name)
+        try:
+            if name != session and time.time() - os.path.getmtime(p) > 3600:
+                os.remove(p)
+        except OSError:
+            pass
+    if asking_state(session):
+        # The user wrote again instead of answering: treat it as "no", never nag twice.
+        set_asking(session, None)
+        return None
+    if prompt.startswith("/"):
+        return None
+    # Unattended runs (scheduled tasks, headless) have nobody to answer.
     if os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "0":
         return None
     os.makedirs(ASKED, exist_ok=True)
-    os.makedirs(PENDING, exist_ok=True)
     mark = os.path.join(ASKED, session)
-    pend = os.path.join(PENDING, session + ".txt")
-
-    if os.path.exists(pend):
-        with open(pend, encoding="utf-8") as f:
-            original = f.read()
-        os.remove(pend)
-        on = is_yes(prompt)
-        os.makedirs(SESSIONS_ON, exist_ok=True)
-        if on:
-            open(os.path.join(SESSIONS_ON, session), "w").close()
-            event(session, "info", "on", "Bridge eingeschaltet")
-        state = "EINGESCHALTET" if on else "AUS gelassen"
-        extra = "" if on or prompt.strip().lower().strip(".!?, ") in {"nein", "n", "no", "nö", "ne", "aus"} else (
-            "\nThe user's answer also said: %s" % prompt)
-        return {
-            "systemMessage": "Discord-Bridge für diese Sitzung %s." % state.lower(),
-            "hookSpecificOutput": {
-                "hookEventName": "UserPromptSubmit",
-                "additionalContext": (
-                    "The Discord-bridge question was asked by a hook; the user's answer was \"%s\", so the "
-                    "bridge is now %s for this session (already done, nothing to run). Do not ask about it again. "
-                    "The user's actual request, sent just before that answer, follows; work on it now as if it "
-                    "were this message:\n\n%s%s" % (prompt, "ON" if on else "OFF", original, extra)
-                ),
-            },
-        }
-
     if os.path.exists(mark):
         return None
     open(mark, "w").close()
     if session_on(session):
         return None
-    with open(pend, "w", encoding="utf-8") as f:
-        f.write(prompt)
-    return {"decision": "block", "reason": QUESTION}
+    set_asking(session, "new")
+    return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ask_instruction()}}
+
+
+def cmd_gate(inp):
+    """PreToolUse on every tool: while the bridge question is due, only AskUserQuestion may run."""
+    session = inp.get("session_id") or ""
+    state = asking_state(session) if session else None
+    if not state:
+        return 0
+    if inp.get("tool_name") == "AskUserQuestion":
+        set_asking(session, "tried")
+        return 0
+    if state == "tried":
+        # The dialog was opened but no answer came back (dismissed): leave the bridge off.
+        set_asking(session, None)
+        return 0
+    sys.stdout.write(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": "Noch nicht: " + ask_instruction(),
+    }}))
+    return 0
+
+
+def cmd_answer(inp):
+    """PostToolUse on AskUserQuestion: switch the bridge from the answer to the bridge question."""
+    session = inp.get("session_id") or ""
+    if not session or not asking_state(session):
+        return 0
+    resp = inp.get("tool_response")
+    answers = resp.get("answers") if isinstance(resp, dict) else None
+    answer = None
+    if isinstance(answers, dict):
+        for q, a in answers.items():
+            if "Discord" in q:
+                answer = a if isinstance(a, str) else json.dumps(a, ensure_ascii=False)
+    elif resp is not None:
+        text = resp if isinstance(resp, str) else json.dumps(resp, ensure_ascii=False)
+        if "Discord" in text:
+            answer = CLICK_YES if '"%s"' % CLICK_YES in text.split("answers", 1)[-1] else CLICK_NO
+    if answer is None:
+        return 0  # some other question; keep waiting for the bridge question
+    set_asking(session, None)
+    on = answer.strip().lower().startswith("ja") or is_yes(answer)
+    switch_bridge(session, on)
+    sys.stdout.write(json.dumps({
+        "systemMessage": "Discord-Bridge für diese Sitzung %s." % ("eingeschaltet" if on else "aus gelassen"),
+        "hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": (
+            "The bridge is now %s for this session (already switched, nothing to run). Do not ask about it "
+            "again; carry on with the user's request." % ("ON" if on else "OFF"))},
+    }, ensure_ascii=False))
+    return 0
 
 
 def cmd_prompt(inp):
@@ -577,6 +663,15 @@ def main():
                 sys.stdout.write(json.dumps(out))
         except Exception as e:
             log("first_prompt: %s" % e)
+    if cmd in ("gate", "answer"):
+        try:
+            return (cmd_gate if cmd == "gate" else cmd_answer)(inp) if enabled() else 0
+        except Exception as e:
+            log("%s: %s" % (cmd, e))
+            return 0
+    if cmd == "stop" and asking_state(inp.get("session_id") or "") == "new":
+        # Claude ended the turn without asking (no tool call at all): drop it, don't nag.
+        set_asking(inp.get("session_id"), None)
     if not enabled() or not session_on(inp.get("session_id")):
         return 0
     try:
