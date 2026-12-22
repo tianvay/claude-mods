@@ -4,6 +4,7 @@ Small add-ons for [Claude Code](https://claude.com/claude-code) that make it nic
 
 | Mod | What it does | How to use it |
 | --- | --- | --- |
+| **[activity-beacon](activity-beacon)** <sub>v0.1.0</sub> | Writes what the activity panel knows to a small local file per session, so the floating desktop assistant can show it. | Works on its own |
 | **[activity-panel](activity-panel)** <sub>v0.1.12</sub> | A HUD side panel showing what Claude is doing right now (thinking, waiting on the model, or stuck on a command), its task list as an arc-reactor progress ring, and which files it opened, edited and committed. Catppuccin Mocha colours. | Type `/activity` in Claude |
 | **[braindump](braindump)** <sub>v0.1.3</sub> | Talk it out like you would to a friend; Claude asks a few questions and turns it into a clear prompt for you to review. | Type `/braindump` in Claude |
 | **[folder-check](folder-check)** <sub>v0.1.2</sub> | Warns before the first prompt when the session runs without a project folder, and lets you pick one or carry on without. | Type `/folder` in Claude |
@@ -35,7 +36,7 @@ You need Claude Code installed first. If you use the **Claude desktop app** and 
 2. Copy this line, paste it into the window, and press Enter:
 
    ```bash
-   claude plugin install activity-panel --marketplace tianvay/claude-mods; claude plugin install braindump --marketplace tianvay/claude-mods; claude plugin install folder-check --marketplace tianvay/claude-mods; claude plugin install hut-parade --marketplace tianvay/claude-mods; claude plugin install mod-switch --marketplace tianvay/claude-mods
+   claude plugin install activity-beacon --marketplace tianvay/claude-mods; claude plugin install activity-panel --marketplace tianvay/claude-mods; claude plugin install braindump --marketplace tianvay/claude-mods; claude plugin install folder-check --marketplace tianvay/claude-mods; claude plugin install hut-parade --marketplace tianvay/claude-mods; claude plugin install mod-switch --marketplace tianvay/claude-mods
    ```
 
 3. If it asks a question, type `y` and press Enter.
@@ -46,7 +47,7 @@ You need Claude Code installed first. If you use the **Claude desktop app** and 
 I update these mods from time to time. To get the latest, do Option B again with this line instead:
 
 ```bash
-claude plugin marketplace update claude-mods; claude plugin update activity-panel@claude-mods; claude plugin update braindump@claude-mods; claude plugin update folder-check@claude-mods; claude plugin update hut-parade@claude-mods; claude plugin update mod-switch@claude-mods
+claude plugin marketplace update claude-mods; claude plugin update activity-beacon@claude-mods; claude plugin update activity-panel@claude-mods; claude plugin update braindump@claude-mods; claude plugin update folder-check@claude-mods; claude plugin update hut-parade@claude-mods; claude plugin update mod-switch@claude-mods
 ```
 
 Then start a new Claude session.
@@ -54,7 +55,7 @@ Then start a new Claude session.
 ## Remove the mods
 
 ```bash
-claude plugin uninstall activity-panel@claude-mods; claude plugin uninstall braindump@claude-mods; claude plugin uninstall folder-check@claude-mods; claude plugin uninstall hut-parade@claude-mods; claude plugin uninstall mod-switch@claude-mods; claude plugin marketplace remove claude-mods
+claude plugin uninstall activity-beacon@claude-mods; claude plugin uninstall activity-panel@claude-mods; claude plugin uninstall braindump@claude-mods; claude plugin uninstall folder-check@claude-mods; claude plugin uninstall hut-parade@claude-mods; claude plugin uninstall mod-switch@claude-mods; claude plugin marketplace remove claude-mods
 ```
 
 ## Something not working?
