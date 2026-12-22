@@ -1,6 +1,6 @@
 {
   "name": "activity-beacon",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Writes what the activity panel knows to a small local file per session, so the floating desktop assistant can show it.",
   "types": "./types/index.d.ts"
 }

@@ -39,12 +39,14 @@ async function snapshot($: EngineInterface, id: string) {
   const a = await read($, activity)
   const f = await read($, files)
   const up = await read($, uplink)
+  const title = await read($, planTitle)
   const marks = Object.entries(f)
   return {
     v: 1,
     id,
     cwd: await $.session.cwd(),
-    title: await read($, planTitle),
+    // An automated notice is no title; the assistant then shows the project's name.
+    title: title.startsWith('<') ? '' : title,
     asking,
     activity: {
       phase: a.phase,

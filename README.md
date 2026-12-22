@@ -4,7 +4,7 @@ Small add-ons for [Claude Code](https://claude.com/claude-code) that make it nic
 
 | Mod | What it does | How to use it |
 | --- | --- | --- |
-| **[activity-beacon](activity-beacon)** <sub>v0.1.1</sub> | Writes what the activity panel knows to a small local file per session, so the floating desktop assistant can show it. | Works on its own |
+| **[activity-beacon](activity-beacon)** <sub>v0.1.2</sub> | Writes what the activity panel knows to a small local file per session, so the floating desktop assistant can show it. | Works on its own |
 | **[activity-panel](activity-panel)** <sub>v0.1.12</sub> | A HUD side panel showing what Claude is doing right now (thinking, waiting on the model, or stuck on a command), its task list as an arc-reactor progress ring, and which files it opened, edited and committed. Catppuccin Mocha colours. | Type `/activity` in Claude |
 | **[braindump](braindump)** <sub>v0.1.3</sub> | Talk it out like you would to a friend; Claude asks a few questions and turns it into a clear prompt for you to review. | Type `/braindump` in Claude |
 | **[folder-check](folder-check)** <sub>v0.1.2</sub> | Warns before the first prompt when the session runs without a project folder, and lets you pick one or carry on without. | Type `/folder` in Claude |
