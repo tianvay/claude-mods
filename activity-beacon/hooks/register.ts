@@ -27,8 +27,18 @@ let isEnded = false
 let path = ''
 let seen = ''
 let writtenAt = 0
-/** A permission prompt is open: the tool it is for. */
-let asking: { tool: string; since: number } | undefined
+/** The permission prompts still open. Calls run side by side, so each is closed by its own call only. */
+type Ask = { tool: string; since: number; input: Record<string, unknown> }
+let asks: Ask[] = []
+
+/** The event carries no call id: a prompt belongs to the call of the same tool with the same input. */
+function close(call: { tool: string }) {
+  const args = call as unknown as Record<string, unknown>
+  const i = asks.findIndex(
+    a => a.tool === call.tool && Object.entries(a.input).every(([k, v]) => JSON.stringify(args[k]) === JSON.stringify(v)),
+  )
+  if (i >= 0) asks = asks.filter((_, j) => j !== i)
+}
 
 async function folder($: EngineInterface): Promise<string> {
   const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? ''
@@ -41,6 +51,9 @@ async function snapshot($: EngineInterface, id: string) {
   const up = await read($, uplink)
   const title = await read($, planTitle)
   const marks = Object.entries(f)
+  // A prompt whose tool is no longer under way was answered, even if its input had been rewritten.
+  asks = asks.filter(x => a.running.some(r => r.tool === x.tool))
+  const asking = asks[0] && { tool: asks[0].tool, since: asks[0].since }
   return {
     v: 1,
     id,
@@ -109,27 +122,28 @@ export const register: Register = on => {
   })
 
   on('classic.PermissionRequest', async ($, e, next) => {
-    asking = { tool: e.tool_name, since: await $.clock.now() }
+    const input = e.tool_input !== null && typeof e.tool_input === 'object' ? (e.tool_input as Record<string, unknown>) : {}
+    asks = [...asks, { tool: e.tool_name, since: await $.clock.now(), input }]
     void tick($)
     return next(e)
   }).catch(($, e, next) => next(e))
 
   // Runs once the call was allowed: the prompt is answered.
   on('tool.run', async ($, e, next) => {
-    asking = undefined
+    close(e)
     return next(e)
   }).catch(($, e, next) => next(e))
 
   // Covers a prompt answered with no.
   on('tool.call', async ($, e, next) => {
     const r = await next(e)
-    asking = undefined
+    close(e)
     return r
   }).catch(($, e, next) => next(e))
 
   on('turn.complete', async ($, e, next) => {
     const r = await next(e)
-    if (e.agentId === undefined) asking = undefined
+    if (e.agentId === undefined) asks = []
     return r
   })
 

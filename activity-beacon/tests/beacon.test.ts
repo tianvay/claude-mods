@@ -38,3 +38,34 @@ test('writes the session file at start, again on the heartbeat, and removes it a
   await $.session.end({ reason: 'other', sessionId: 's1' } as never)
   expect(removed).toEqual(['C:/Users/x/.claude/activity-assistant/sessions/s1.json'])
 })
+
+test('an open permission prompt survives other calls and goes with its own', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  let last = ''
+  const running = ['Bash', 'Read'].map(tool => ({ id: tool, tool, label: '', startedAt: T0 }))
+  on('env.get', () => ({ value: 'C:/Users/x' }))
+  on('session.id', () => ({ value: 's1' }))
+  on('session.cwd', () => ({ value: 'C:/proj' }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('state.get', (_, e) =>
+    (e as { key?: string }).key === 'activity'
+      ? { value: { value: { shape: 'a1', value: { phase: 'tool', phaseSince: T0, turnStartedAt: T0, running, turnTouched: [], turnCommitted: 0 } }, version: 1 } }
+      : { value: { value: undefined, version: 0 } },
+  )
+  on('fs.write', (_, e) => {
+    last = (e as unknown as { text: string }).text
+    return { value: undefined }
+  })
+  on('classic.PermissionRequest', () => ({}))
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: 'C:/proj', surface: 'desktop', isInteractive: true })
+  await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'rm x' } } as never)
+  await $.tool.call({ tool: 'Read', file_path: 'a' } as never)
+  await $.tool.call({ tool: 'Bash', command: 'ls' } as never)
+  await clock.advance(1_000)
+  expect(JSON.parse(last).asking.tool).toBe('Bash')
+  await $.tool.call({ tool: 'Bash', command: 'rm x' } as never)
+  await clock.advance(1_000)
+  expect(JSON.parse(last).asking).toBe(undefined)
+})

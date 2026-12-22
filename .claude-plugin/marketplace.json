@@ -9,7 +9,7 @@
       "name": "activity-beacon",
       "source": "./activity-beacon",
       "description": "Writes what the activity panel knows to a small local file per session, so the floating desktop assistant can show it.",
-      "version": "0.1.2"
+      "version": "0.1.3"
     },
     {
       "name": "activity-panel",
