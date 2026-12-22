@@ -1,6 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 const T0 = 1_762_700_000_000
+const slash = (p: string) => p.split(String.fromCharCode(92)).join('/')
 
 test('writes the session file at start, again on the heartbeat, and removes it at the end', async ($, on) => {
   const clock = mock.clock(on, { now: T0 })
@@ -12,12 +13,12 @@ test('writes the session file at start, again on the heartbeat, and removes it a
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   on('fs.write', (_, e) => {
-    const w = e as unknown as { path: string; data: string }
-    writes.push({ path: w.path, data: w.data })
+    const w = e as unknown as { path: string; text: string }
+    writes.push({ path: slash(w.path), data: w.text })
     return { value: undefined }
   })
   on('fs.remove', (_, e) => {
-    removed.push((e as unknown as { path: string }).path)
+    removed.push(slash((e as unknown as { path: string }).path))
     return { value: undefined }
   })
 
