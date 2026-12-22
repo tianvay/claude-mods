@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>Claude Assistent</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-view="orb" data-side="right" data-grow="down">
+  <div id="orb" class="solid" role="button" tabindex="0" aria-label="Claude Assistent: Panel auf- oder zuklappen">
+    <div id="reactor"></div>
+    <div id="dots"></div>
+  </div>
+  <button id="bubble" class="solid card">
+    <strong id="bubble-title"></strong>
+    <span id="bubble-text"></span>
+  </button>
+  <section id="panel" class="solid card">
+    <button id="p-alert" hidden></button>
+    <header>
+      <div id="p-title"></div>
+      <div id="p-meta"></div>
+      <div id="p-name"></div>
+    </header>
+    <div id="p-body"></div>
+    <nav id="p-sessions" aria-label="Sitzungen"></nav>
+  </section>
+  <script type="module" src="renderer.mjs"></script>
+</body>
+</html>

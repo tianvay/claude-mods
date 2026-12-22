@@ -1,0 +1,17 @@
+{
+  "name": "activity-assistant",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Floating desktop assistant showing what every Claude session is doing.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "demo": "electron . --demo",
+    "test": "node --test",
+    "sync-art": "esbuild ../../../.claude/mods/activity-panel/hooks/art.ts ../../../.claude/mods/activity-panel/hooks/skins.ts --outdir=vendor --format=esm"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "esbuild": "^0.28.2"
+  }
+}
