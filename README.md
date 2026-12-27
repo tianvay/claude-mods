@@ -4,7 +4,6 @@ Small add-ons for [Claude Code](https://claude.com/claude-code) that make it nic
 
 | Mod | What it does | How to use it |
 | --- | --- | --- |
-| **[activity-beacon](activity-beacon)** <sub>v0.1.3</sub> | Writes what the activity panel knows to a small local file per session, so the floating desktop assistant can show it. | Works on its own |
 | **[activity-panel](activity-panel)** <sub>v0.1.13</sub> | A HUD side panel showing what Claude is doing right now (thinking, waiting on the model, or stuck on a command), its task list as an arc-reactor progress ring, and which files it opened, edited and committed. Catppuccin Mocha colours. | Type `/activity` in Claude |
 | **[braindump](braindump)** <sub>v0.1.3</sub> | Talk it out like you would to a friend; Claude asks a few questions and turns it into a clear prompt for you to review. | Type `/braindump` in Claude |
 | **[folder-check](folder-check)** <sub>v0.1.2</sub> | Warns before the first prompt when the session runs without a project folder, and lets you pick one or carry on without. | Type `/folder` in Claude |
@@ -36,7 +35,7 @@ You need Claude Code installed first. If you use the **Claude desktop app** and 
 2. Copy this line, paste it into the window, and press Enter:
 
    ```bash
-   claude plugin install activity-beacon --marketplace tianvay/claude-mods; claude plugin install activity-panel --marketplace tianvay/claude-mods; claude plugin install braindump --marketplace tianvay/claude-mods; claude plugin install folder-check --marketplace tianvay/claude-mods; claude plugin install hut-parade --marketplace tianvay/claude-mods; claude plugin install mod-switch --marketplace tianvay/claude-mods
+   claude plugin install activity-panel --marketplace tianvay/claude-mods; claude plugin install braindump --marketplace tianvay/claude-mods; claude plugin install folder-check --marketplace tianvay/claude-mods; claude plugin install hut-parade --marketplace tianvay/claude-mods; claude plugin install mod-switch --marketplace tianvay/claude-mods
    ```
 
 3. If it asks a question, type `y` and press Enter.
@@ -47,7 +46,7 @@ You need Claude Code installed first. If you use the **Claude desktop app** and 
 I update these mods from time to time. To get the latest, do Option B again with this line instead:
 
 ```bash
-claude plugin marketplace update claude-mods; claude plugin update activity-beacon@claude-mods; claude plugin update activity-panel@claude-mods; claude plugin update braindump@claude-mods; claude plugin update folder-check@claude-mods; claude plugin update hut-parade@claude-mods; claude plugin update mod-switch@claude-mods
+claude plugin marketplace update claude-mods; claude plugin update activity-panel@claude-mods; claude plugin update braindump@claude-mods; claude plugin update folder-check@claude-mods; claude plugin update hut-parade@claude-mods; claude plugin update mod-switch@claude-mods
 ```
 
 Then start a new Claude session.
@@ -55,7 +54,7 @@ Then start a new Claude session.
 ## Remove the mods
 
 ```bash
-claude plugin uninstall activity-beacon@claude-mods; claude plugin uninstall activity-panel@claude-mods; claude plugin uninstall braindump@claude-mods; claude plugin uninstall folder-check@claude-mods; claude plugin uninstall hut-parade@claude-mods; claude plugin uninstall mod-switch@claude-mods; claude plugin marketplace remove claude-mods
+claude plugin uninstall activity-panel@claude-mods; claude plugin uninstall braindump@claude-mods; claude plugin uninstall folder-check@claude-mods; claude plugin uninstall hut-parade@claude-mods; claude plugin uninstall mod-switch@claude-mods; claude plugin marketplace remove claude-mods
 ```
 
 ## Something not working?
@@ -69,7 +68,6 @@ claude plugin uninstall activity-beacon@claude-mods; claude plugin uninstall act
 - **activity-panel** opens on its own at the start of a session (or type `/activity`). The top card has an animated icon that tells you whether Claude is thinking, waiting on the model, or running a command, with a timer; each running command gets a bar that fills toward its timeout and turns red with "may be hung" when it gets close. The file tree lists only the files Claude touched (with a "Find a file" search box in the desktop app): the file Claude is working on shimmers, files it opened turn purple, edited ones yellow, and committed ones green. When Claude finishes, the card becomes a short summary of what it did. Files count as committed once a `git commit` succeeds. On Linux it also shows CPU (with each thread), GPU (NVIDIA) and memory load with a two-minute history, read every two seconds while the panel is on screen.
 - **mod-switch** pauses a mod's commands for the current session only. Some mods work quietly in the background and can't be paused.
 - **[discord-bridge](discord-bridge)** is not a plugin but a small Python script with hooks: Claude DMs you its final answer on Discord and carries on when you reply. Setup is in its own [README](discord-bridge/README.md).
-- **[activity-assistant](activity-assistant)** is not a plugin but a small Windows desktop app: a floating arc reactor above all windows that shows what every Claude session is doing and calls you when one needs you. It reads what the **activity-beacon** mod writes. Setup is in its own [README](activity-assistant/README.md) (German).
 
 ---
 
