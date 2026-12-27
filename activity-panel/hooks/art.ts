@@ -4,7 +4,7 @@
 // nothing here may depend on the clock. Colours are mid-tones and fills are
 // translucent, since the panel has no light/dark signal.
 
-import type { StepStatus } from '../types'
+import type { StepStatus, SystemLoad } from '../types'
 import type { Palette } from './skins'
 
 export type Art = { source: string; width: number; height: number }
@@ -220,6 +220,93 @@ export function gauges(P: Palette, items: { value: string; label: string; color:
     })
     .join('')
   return svg(W, h, `<defs>${glow('gg', 1.2)}</defs>${body}`)
+}
+
+/** The colour a load reads as: calm, busy, full. */
+export const loadColor = (P: Palette, pct: number) => (pct >= 85 ? P.bad : pct >= 60 ? P.warn : P.ok)
+
+/**
+ * CPU, GPU and memory in the manner of btop: a dotted history graph each, green at the
+ * foot and red at the top, with the threads (or the video memory) beside it.
+ */
+export function systemMonitor(P: Palette, s: SystemLoad, width: number, samples: number): Art {
+  const W = Math.max(180, Math.round(width))
+  const side = Math.round(Math.min(132, W * 0.32))
+  const gw = W - side - 12 // the graph's width
+  const gh = 40
+  const sx = gw + 12
+  const block = gh + 32
+  const text = (x: number, y: number, size: number, fill: string, body: string, extra = '') =>
+    `<text x="${x}" y="${y}" font-size="${size}" fill="${fill}" ${extra} ${MONO}>${esc(body)}</text>`
+  const bar = (x: number, y: number, w: number, pct: number, color: string) =>
+    `<rect x="${x}" y="${y}" width="${w}" height="4" fill="${P.dim}"/><rect x="${x}" y="${y}" width="${((w * Math.max(0, Math.min(100, pct))) / 100).toFixed(1)}" height="4" fill="${color}"/>`
+
+  const graph = (y: number, name: string, load: number, info: string, history: number[]) => {
+    const step = gw / samples
+    const from = samples - history.length
+    const cols = history
+      .map((v, i) => {
+        const h = Math.max(1, (v / 100) * gh)
+        return `<rect x="${((from + i) * step).toFixed(2)}" y="${(gh - h).toFixed(1)}" width="${(step + 0.3).toFixed(2)}" height="${h.toFixed(1)}"/>`
+      })
+      .join('')
+    return (
+      text(0, y + 13, 12, P.muted, name, 'font-weight="700" letter-spacing="1"') +
+      text(34, y + 13, 14, loadColor(P, load), `${load}%`, 'font-weight="700"') +
+      text(gw, y + 13, 11, P.deep, info, 'text-anchor="end"') +
+      `<g transform="translate(0 ${y + 20})"><rect width="${gw}" height="${gh}" fill="${P.dim}" fill-opacity=".22"/>` +
+      `<g fill="url(#heat)" mask="url(#dots)">${cols}</g><rect y="${gh}" width="${gw}" height="1" fill="${P.dim}"/></g>`
+    )
+  }
+
+  let y = 0
+  let body = graph(y, 'CPU', s.cpu.load, s.cpu.temp === undefined ? '' : `${s.cpu.temp}°C`, s.cpu.history)
+  const n = s.cpu.threads.length
+  if (n > 0) {
+    const slot = side / n
+    const tw = Math.max(1, slot - (slot > 4 ? 2 : 0.5))
+    body += text(sx, y + 13, 11, P.deep, `${n} threads`)
+    body += s.cpu.threads
+      .map((v, i) => {
+        const h = Math.max(1, (v / 100) * gh)
+        const x = (sx + i * slot).toFixed(2)
+        return (
+          `<rect x="${x}" y="${y + 20}" width="${tw.toFixed(2)}" height="${gh}" fill="${P.dim}" fill-opacity=".45"/>` +
+          `<rect x="${x}" y="${(y + 20 + gh - h).toFixed(1)}" width="${tw.toFixed(2)}" height="${h.toFixed(1)}" fill="${loadColor(P, v)}"/>`
+        )
+      })
+      .join('')
+  }
+  y += block
+
+  const g = s.gpu
+  if (g) {
+    body += graph(y, 'GPU', g.load, g.temp === undefined ? '' : `${g.temp}°C`, g.history)
+    if (g.watts !== undefined) body += text(sx, y + 13, 11, P.deep, `${g.watts} W`)
+    if (g.memUsed !== undefined && g.memTotal) {
+      const pct = (g.memUsed / g.memTotal) * 100
+      body += text(sx, y + 32, 11, P.muted, 'VRAM', 'font-weight="700" letter-spacing="1"')
+      body += text(sx, y + 47, 11, P.deep, `${g.memUsed.toFixed(1)}/${g.memTotal.toFixed(0)} GB`)
+      body += bar(sx, y + 56, side, pct, loadColor(P, pct))
+    }
+    y += block
+  }
+
+  if (s.memUsed !== undefined && s.memTotal) {
+    const pct = (s.memUsed / s.memTotal) * 100
+    body += text(0, y + 10, 12, P.muted, 'RAM', 'font-weight="700" letter-spacing="1"')
+    body += bar(34, y + 4, gw - 34, pct, loadColor(P, pct))
+    body += text(sx, y + 10, 11, P.deep, `${s.memUsed.toFixed(1)}/${s.memTotal.toFixed(0)} GB`)
+    y += 16
+  }
+
+  return svg(
+    W,
+    y,
+    `<defs><linearGradient id="heat" gradientUnits="userSpaceOnUse" x1="0" y1="${gh}" x2="0" y2="0"><stop offset="0" stop-color="${P.ok}"/><stop offset=".6" stop-color="${P.warn}"/><stop offset="1" stop-color="${P.bad}"/></linearGradient>` +
+      `<pattern id="dot" width="4" height="4" patternUnits="userSpaceOnUse"><rect x=".5" y=".5" width="3" height="3" rx="1" fill="#fff"/></pattern>` +
+      `<mask id="dots" maskUnits="userSpaceOnUse" x="0" y="0" width="${gw}" height="${gh}"><rect width="${gw}" height="${gh}" fill="url(#dot)"/></mask></defs>${body}`,
+  )
 }
 
 /** A hair-thin glowing bar; quantised to whole percents so it redraws about once a second at most. */

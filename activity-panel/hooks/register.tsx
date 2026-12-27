@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderNode, Timer } from 'claude-code'
 
-import type { Activity, BgTask, DirEntry, FileMark, Phase, Plan, Running, Uplink, UplinkEvent } from '../types'
+import type { Activity, BgTask, DirEntry, FileMark, Phase, Plan, Running, SystemLoad, Uplink, UplinkEvent } from '../types'
 
 import {
   arcReactor,
@@ -9,18 +9,22 @@ import {
   fileChip,
   folderIcon,
   gauges,
+  loadColor,
   onClock,
   pill,
   planSteps,
   rule,
   shimmerText,
   sweepBar,
+  systemMonitor,
   thinBar,
 } from './art'
 import type { Art, ReactorMode } from './art'
 import { NO_PLAN, PLAN_TOOL, WRAP_TOOL, finish, fromTaskCreate, fromTaskUpdate, fromTodos, fromUpdatePlan, shorten } from './plan'
 import type { PlanInput } from './plan'
 import { ARC } from './skins'
+import { HISTORY, PROBE, advance, parseProbe, sparkline } from './system'
+import type { CpuTimes } from './system'
 
 const PANE = 'activity-panel'
 const TITLE = 'Activity'
@@ -54,6 +58,7 @@ const planTitle = atom({ plugin: 'activity-panel', key: 'planTitle' } as const, 
 const searchOpen = atom({ plugin: 'activity-panel', key: 'searchOpen' } as const, false)
 const NO_UPLINK: Uplink = { present: false, isOn: false, events: [] }
 const uplink = atom({ plugin: 'activity-panel', key: 'uplink' } as const, NO_UPLINK, { shape: 'u1' })
+const system = atom({ plugin: 'activity-panel', key: 'system' } as const, null as SystemLoad | null, { shape: 's1' })
 
 // Module variables start over on every reload; session.start sets them again.
 let root = ''
@@ -184,6 +189,36 @@ async function askDiscord($: $): Promise<string> {
 function startUplink($: $) {
   if (uplinkTimer) return
   uplinkTimer = $.clock.every(UPLINK_POLL_MS, () => void safe(() => pollUplink($)))
+}
+
+// ── System load: one short shell run every two seconds, and only while the panel is on screen. ──
+const SYSTEM_POLL_MS = 2000
+let systemTimer: Timer | undefined
+let cpuBefore: CpuTimes = []
+let isProbing = false
+
+async function pollSystem($: $) {
+  if (isProbing) return
+  isProbing = true
+  try {
+    if (!(await $.ui.panes()).some(p => p.id === PANE && p.isShown)) return
+    const ran = await $.process.run(['sh', '-c', PROBE], { env: { LC_ALL: 'C' }, timeoutMs: 5000 })
+    if (ran.exitCode !== 0) return stopSystem() // no /proc: not a Linux machine
+    const sample = parseProbe(ran.stdout)
+    const before = cpuBefore
+    cpuBefore = sample.cpu
+    await update($, system, old => advance(old, before, sample))
+  } finally {
+    isProbing = false
+  }
+}
+function stopSystem() {
+  systemTimer?.cancel()
+  systemTimer = undefined
+}
+function startSystem($: $) {
+  if (systemTimer) return
+  systemTimer = $.clock.every(SYSTEM_POLL_MS, () => void safe(() => pollSystem($)))
 }
 
 /**
@@ -397,6 +432,7 @@ export const register: Register = on => {
       await pollUplink($)
       startUplink($)
     })
+    startSystem($)
     // If a reload landed mid-turn, keep the clock running for the drawing.
     await safe(async () => {
       if ((await read($, activity)).phase !== 'idle') startTicker($)
@@ -1242,6 +1278,41 @@ export const register: Register = on => {
         </Box>
       ) : null
 
+    // ── the machine: CPU, GPU, memory ──
+    const sys = await read($, system)
+    const textLoad = (name: string, load: number, info: string, history: number[]) => (
+      <Box flexDirection="row" gap={1}>
+        <Text mono bold color={P.muted}>{name}</Text>
+        <Text mono bold color={loadColor(P, load)} tabular>{String(load).padStart(3)}%</Text>
+        <Text mono color={loadColor(P, load)}>{sparkline(history, Math.max(8, Math.min(HISTORY, cols - 34)))}</Text>
+        <Text mono color={P.deep} wrap="truncate-end">{info}</Text>
+      </Box>
+    )
+    const gb = (used?: number, total?: number) => (used !== undefined && total !== undefined ? `${used.toFixed(1)}/${total.toFixed(0)} GB` : '')
+    const systemBlock = (() => {
+      if (sys === null) return null
+      const g = sys.gpu
+      const heat = (c?: number) => (c === undefined ? '' : `${c}°C`)
+      if (!Svg)
+        return (
+          <Box flexDirection="column">
+            {section('SYSTEM')}
+            {textLoad('CPU', sys.cpu.load, heat(sys.cpu.temp), sys.cpu.history)}
+            {g && textLoad('GPU', g.load, [heat(g.temp), gb(g.memUsed, g.memTotal)].filter(x => x !== '').join(' '), g.history)}
+            {sys.memUsed !== undefined && <Text mono color={P.deep}>RAM {gb(sys.memUsed, sys.memTotal)}</Text>}
+          </Box>
+        )
+      // Not through art(): nothing in it moves, and a new image every two seconds would crowd its cache.
+      const s = systemMonitor(P, sys, widthPx, HISTORY)
+      const alt = `CPU ${sys.cpu.load}%${g ? `, GPU ${g.load}%` : ''}${sys.memUsed !== undefined ? `, RAM ${gb(sys.memUsed, sys.memTotal)}` : ''}`
+      return (
+        <Box flexDirection="column" gap={1}>
+          {section('SYSTEM')}
+          <Svg source={s.source} alt={alt} width={s.width} height={s.height} />
+        </Box>
+      )
+    })()
+
     // ── the hero: A · arc reactor; `foot` is the read-outs and the log, inside the same frame ──
     const heroOf = (foot: RenderNode) => (
       <Box flexDirection="column" borderStyle="round" borderColor={tone} paddingX={1} paddingY={Svg ? 1 : 0}>
@@ -1387,6 +1458,8 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column" gap={1}>
         {heroArc}
+
+        {systemBlock}
 
         {uplinkBlock}
 

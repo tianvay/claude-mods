@@ -72,6 +72,14 @@ export type Uplink = {
   events: UplinkEvent[]
 }
 
+/** The machine's load now and over the last samples. Percentages 0–100, memory in GiB. */
+export type SystemLoad = {
+  cpu: { load: number; temp?: number; threads: number[]; history: number[] }
+  memUsed?: number
+  memTotal?: number
+  gpu?: { load: number; temp?: number; watts?: number; memUsed?: number; memTotal?: number; history: number[] }
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'activity-panel': {
@@ -91,6 +99,8 @@ declare module 'claude-code' {
       searchOpen: boolean
       /** The Discord bridge's state for this session, polled from its folder. */
       uplink: Shaped<Uplink>
+      /** CPU, memory and GPU load; null until two samples were read. */
+      system: Shaped<SystemLoad | null>
     }
   }
 }
